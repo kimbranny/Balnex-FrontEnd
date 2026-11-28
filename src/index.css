@@ -1865,3 +1865,26 @@ textarea:focus {
 .event-list li { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); font-size: 0.85rem; }
 .event-list span { color: var(--muted); }
 .holder-row { display: contents; }
+
+/* ---- Pool dashboard ---- */
+.pool-identity { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.pool-logo { width: 44px; height: 44px; border-radius: 50%; object-fit: cover; flex: none; border: 1px solid rgba(255,43,214,.45); box-shadow: 0 0 14px rgba(255,43,214,.25); }
+.pool-logo-fallback { display: inline-flex; align-items: center; justify-content: center; font-weight: 700; background: rgba(255,43,214,.15); color: var(--accent-hover); }
+.pool-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0; }
+.pool-metric { padding: 12px; border-radius: 12px; border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.04); min-width: 0; }
+.pool-metric dt { font-size: .7rem; text-transform: uppercase; letter-spacing: .06em; opacity: .65; }
+.pool-metric dd { margin: 4px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; word-break: break-word; }
+.pool-metric small { display: block; margin-top: 2px; opacity: .6; font-size: .72rem; }
+.pool-metric-ok dd { color: #7ef0b0; }
+.pool-metric-bad dd { color: #ff6b7d; }
+.pool-pnl { display: grid; gap: 8px; padding: 12px; border-radius: 12px; border: 1px solid rgba(255,43,214,.25); background: rgba(255,43,214,.05); }
+.pool-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pool-actions a { text-decoration: none; }
+.pool-details summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+.pool-details-body { display: grid; gap: 10px; padding-top: 8px; }
+.mono-wrap { word-break: break-all; font-family: monospace; }
+@media (max-width: 560px) {
+  .pool-metrics { grid-template-columns: repeat(2, 1fr); }
+  .pool-actions > * { flex: 1 1 100%; text-align: center; }
+  .copy-row span { min-width: 0; }
+}

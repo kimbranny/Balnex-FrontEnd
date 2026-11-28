@@ -539,6 +539,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                   verified={verified}
                   onRemove={() => setManaging(record.poolId)}
                   onForget={() => forget(record)}
+                  onRefresh={() => refreshPool(record)}
                 />
               );
             })
