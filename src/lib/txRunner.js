@@ -239,6 +239,37 @@ export async function inspectTransaction(connection, tx, owner, expectedProgramI
   const ownerKey = owner.toBase58();
   const balance = await connection.getBalance(owner, "confirmed").catch(() => null);
 
+  // Structural facts for diagnosing wallet rejections. Public data only.
+  // Wrapped so a diagnostics bug can never block or alter a transaction.
+  let messageBytes = null;
+  let staticKeys = [];
+  let lookupDetails = [];
+  const computeBudget = { unitLimit: null, unitPriceMicroLamports: null, instructionCount: 0 };
+  let structureError = null;
+  try {
+  messageBytes = message.serialize().length;
+  staticKeys = message.staticAccountKeys || message.accountKeys || [];
+  lookupDetails = lookups.map((l, i) => ({
+    table: l.accountKey.toBase58(),
+    fetched: Boolean(altAccounts.find((t) => t.key.equals(l.accountKey))),
+    addressesInTable: altAccounts.find((t) => t.key.equals(l.accountKey))?.state?.addresses?.length ?? null,
+    writableLoaded: l.writableIndexes.length,
+    readonlyLoaded: l.readonlyIndexes.length,
+    maxIndexUsed: Math.max(-1, ...l.writableIndexes, ...l.readonlyIndexes),
+  }));
+  // ComputeBudget: discriminator 2 = SetComputeUnitLimit (u32), 3 = SetComputeUnitPrice (u64, micro-lamports).
+  message.compiledInstructions.forEach((ix) => {
+    if (keys.get(ix.programIdIndex).toBase58() !== "ComputeBudget111111111111111111111111111111") return;
+    computeBudget.instructionCount += 1;
+    const d = ix.data;
+    const view = new DataView(d.buffer, d.byteOffset, d.byteLength);
+    if (d[0] === 2 && d.length >= 5) computeBudget.unitLimit = view.getUint32(1, true);
+    if (d[0] === 3 && d.length >= 9) computeBudget.unitPriceMicroLamports = Number(view.getBigUint64(1, true));
+  });
+  } catch (err) {
+    structureError = err?.message || String(err);
+  }
+
   const inspection = {
     version,
     feePayer: keys.get(0).toBase58(),
@@ -254,6 +285,13 @@ export async function inspectTransaction(connection, tx, owner, expectedProgramI
     walletStillNeedsToSign: signerKeys.includes(ownerKey) && !present.includes(ownerKey),
     otherSignersMissing: signerKeys.filter((k) => k !== ownerKey && !present.includes(k)),
     sizeBytes,
+    messageBytes,
+    signatureSlots: isVersioned(tx) ? tx.signatures.length : tx.signatures.length,
+    staticAccountCount: staticKeys.length,
+    totalAccountCount: keys.length,
+    structureError,
+    lookupDetails,
+    computeBudget,
     sizeLimitBytes: MAX_TX_BYTES,
     sizeError,
     programs,
