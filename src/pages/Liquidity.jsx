@@ -191,19 +191,27 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   async function handleWalletSelfTest() {
     if (!publicKey || !signTransaction) return;
     const results = [];
-    try {
-      const { blockhash } = await connection.getLatestBlockhash("confirmed");
-      const legacy = new VersionedTransaction(
-        new TransactionMessage({
+    // Each case signs a harmless 1-lamport self-transfer and NEVER sends it. Cases differ only by
+    // message version and blockhash commitment, to isolate what Phantom rejects.
+    const cases = [
+      { name: "legacy message, confirmed blockhash", version: "legacy", commitment: "confirmed" },
+      { name: "V0 message, confirmed blockhash", version: "v0", commitment: "confirmed" },
+      { name: "V0 message, finalized blockhash", version: "v0", commitment: "finalized" },
+    ];
+    for (const c of cases) {
+      try {
+        const { blockhash } = await connection.getLatestBlockhash(c.commitment);
+        const message = new TransactionMessage({
           payerKey: publicKey,
           recentBlockhash: blockhash,
           instructions: [SystemProgram.transfer({ fromPubkey: publicKey, toPubkey: publicKey, lamports: 1 })],
-        }).compileToLegacyMessage()
-      );
-      await signTransaction(legacy);
-      results.push("simple legacy transaction: signed OK");
-    } catch (err) {
-      results.push(`simple legacy transaction: FAILED (${err?.error?.code ?? err?.code ?? "?"} ${err?.error?.message || err?.message})`);
+        });
+        await signTransaction(new VersionedTransaction(c.version === "v0" ? message.compileToV0Message() : message.compileToLegacyMessage()));
+        results.push(`${c.name}: signed OK`);
+      } catch (err) {
+        results.push(`${c.name}: FAILED (${err?.error?.code ?? err?.code ?? "?"} ${err?.error?.message || err?.message})`);
+        if (/reject|denied|cancel/i.test(String(err?.message))) break; // user declined; stop asking
+      }
     }
     setDiag((prev) => ({ ...(prev || {}), walletSelfTest: results }));
     notify(results.join(" · "), results.some((r) => r.includes("FAILED")) ? "error" : "success");
@@ -498,7 +506,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
             <Diagnostics data={diag} />
             {errInfo?.title === "Wallet signing failed" && (
               <button type="button" className="text-button" onClick={handleWalletSelfTest}>
-                Test whether my wallet can sign at all (nothing is sent)
+                Test wallet signing: legacy vs V0 vs finalized blockhash (nothing is sent; up to 3 Phantom prompts)
               </button>
             )}
           </div>
