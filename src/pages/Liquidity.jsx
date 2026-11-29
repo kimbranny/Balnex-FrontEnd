@@ -8,6 +8,7 @@ import Diagnostics from "../components/Diagnostics";
 import LaunchCard from "../components/LaunchCard";
 import PoolPanel from "../components/PoolPanel";
 import { markLiquidityCreated, markLiquidityRemoved, useActiveLaunch } from "../lib/launch";
+import AddLiquidity from "../components/AddLiquidity";
 import RemoveLiquidity from "../components/RemoveLiquidity";
 import { deletePoolRecord, loadPoolRecords, savePoolRecord, verifyPool } from "../lib/pools";
 import { loadRaydium, prepareCreatePool, readMint } from "../lib/raydium";
@@ -83,6 +84,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   );
   const [verifiedMap, setVerifiedMap] = useState({});
   const [managing, setManaging] = useState("");
+  const [adding, setAdding] = useState("");
   const [showCreate, setShowCreate] = useState(false);
   const [selfTestCase, setSelfTestCase] = useState("v0-confirmed");
   const verifyRun = useRef(0);
@@ -543,6 +545,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
 
   const managingRecord = records.find((r) => r.poolId === managing);
   const managingVerified = managingRecord ? verifiedMap[managingRecord.poolId] : null;
+  const addingRecord = records.find((r) => r.poolId === adding);
+  const addingVerified = addingRecord ? verifiedMap[addingRecord.poolId] : null;
   const showForm = records.length === 0 || showCreate;
 
   return (
@@ -638,7 +642,20 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
 
       {records.length > 0 && (
         <div className="guided-step">
-          {managingRecord && managingVerified?.status === "verified" ? (
+          {addingRecord && addingVerified?.status === "verified" ? (
+            <AddLiquidity
+              record={addingRecord}
+              verified={addingVerified}
+              connection={connection}
+              publicKey={publicKey}
+              getRaydium={getRaydium}
+              signTransaction={signTransaction}
+              sendTransaction={sendTransaction}
+              notify={notify}
+              onBack={() => setAdding("")}
+              onChanged={() => refreshPool(addingRecord)}
+            />
+          ) : managingRecord && managingVerified?.status === "verified" ? (
             <RemoveLiquidity
               record={managingRecord}
               verified={managingVerified}
@@ -660,6 +677,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                   record={record}
                   verified={verified}
                   onRemove={() => setManaging(record.poolId)}
+                  onAdd={() => setAdding(record.poolId)}
                   onForget={() => forget(record)}
                   onRefresh={() => refreshPool(record)}
                 />
@@ -667,7 +685,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
             })
           )}
 
-          {!managingRecord && (
+          {!managingRecord && !addingRecord && (
             <button type="button" className="secondary-button" onClick={() => setShowCreate((v) => !v)}>
               {showCreate ? "Hide pool creation" : "Launch another pool"}
             </button>
@@ -675,7 +693,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
         </div>
       )}
 
-      {showForm && !managingRecord && (
+      {showForm && !managingRecord && !addingRecord && (
         <div className="guided-step">
           {walletTokens.loading && usable.length === 0 ? (
             <div className="skeleton-list" aria-busy="true">

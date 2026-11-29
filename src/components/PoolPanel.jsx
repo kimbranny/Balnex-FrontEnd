@@ -37,7 +37,7 @@ function CopyRow({ label, value, href }) {
 
 // Verified pool details. Everything shown here comes from the chain check in lib/pools,
 // except the initial deposit amounts, which come from the confirmed creation record.
-export default function PoolPanel({ record, verified, onRemove, onForget, onRefresh }) {
+export default function PoolPanel({ record, verified, onRemove, onAdd, onForget, onRefresh }) {
   const label = record.symbol ? `$${record.symbol}` : shorten(record.mint, 4, 4);
 
   if (verified?.status === "emptied" || (verified?.status === "verified" && record.removedAt && verified.lpRaw === 0n)) {
@@ -88,7 +88,7 @@ export default function PoolPanel({ record, verified, onRemove, onForget, onRefr
     );
   }
 
-  return <VerifiedPool record={record} verified={verified} label={label} onRemove={onRemove} onRefresh={onRefresh} />;
+  return <VerifiedPool record={record} verified={verified} label={label} onRemove={onRemove} onAdd={onAdd} onRefresh={onRefresh} />;
 }
 
 // Token logo from the on-chain metadata URI (off-chain JSON "image", https only). Falls back to a
@@ -154,7 +154,7 @@ function FullValue({ label, value, href }) {
   );
 }
 
-function VerifiedPool({ record, verified, label, onRemove, onRefresh }) {
+function VerifiedPool({ record, verified, label, onRemove, onAdd, onRefresh }) {
   const [refreshing, setRefreshing] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -262,6 +262,11 @@ function VerifiedPool({ record, verified, label, onRemove, onRefresh }) {
         )}
       </div>
 
+      {onAdd && (
+        <button type="button" className="primary" onClick={onAdd}>
+          <span aria-hidden="true">⊕</span> Add Liquidity
+        </button>
+      )}
       <button type="button" className="danger-button" onClick={onRemove}>
         <span aria-hidden="true">⊖</span> Remove Liquidity
       </button>
