@@ -33,6 +33,7 @@ const SELF_TEST_CASES = [
   // Bisect cases: re-sign pieces of the LAST built pool transaction (never sent). Run "Review pool
   // cost" first so there is a transaction to split.
   { id: "pool-all-static", label: "Pool tx: all instructions, V0 without lookup table", version: "v0", commitment: "confirmed", pool: "all" },
+  { id: "pool-sdk-path", label: "Pool tx: exact transaction via signAllTransactions (the Raydium SDK's own signing path)", version: "v0", commitment: "confirmed", pool: "sdk" },
   { id: "pool-wsol-only", label: "Pool tx: only the SOL wrap/unwrap instructions", version: "v0", commitment: "confirmed", pool: "wsol" },
   { id: "pool-raydium-only", label: "Pool tx: only the Raydium instruction (with its lookup table)", version: "v0", commitment: "confirmed", pool: "raydium" },
 ];
@@ -271,6 +272,15 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     let line0 = c.label;
     try {
       let versioned;
+      if (c.pool === "sdk") {
+        if (!lastPoolTx.current) throw new Error("Run Review pool cost first so there is a pool transaction to sign.");
+        if (typeof signAllTransactions !== "function") throw new Error("This wallet has no signAllTransactions.");
+        await signAllTransactions([lastPoolTx.current]);
+        line = `${c.label}: Phantom signed OK (not sent)`;
+        setDiag((prev) => ({ ...(prev || {}), walletSelfTest: [...(prev?.walletSelfTest || []), line] }));
+        notify(line, "success");
+        return;
+      }
       if (c.pool) {
         const src = lastPoolTx.current;
         if (!src || !src.message?.addressTableLookups) throw new Error("Run Review pool cost first so there is a pool transaction to split.");
