@@ -46,4 +46,12 @@ t.ok("large LP balance stays exact (BigInt)", L.lpForPercent(1234567890123456789
 t.ok("zero supply -> zero share, no NaN", L.estimateOutputs({ token: 5, sol: 5 }, 10n, 0n).token === 0);
 t.ok("min output with 1% slippage", Math.abs(L.minOutput(100, 1) - 99) < 1e-9);
 t.ok("min output rejects nonsense slippage", L.minOutput(100, -1) === 0 && L.minOutput(100, 100) === 0);
+// Phantom's -32603 arrives wrapped one level down (WalletSignTransactionError.error.{code,message}).
+{
+  const wrapped = Object.assign(new Error("Unexpected error"), { name: "WalletSignTransactionError", error: { code: -32603, message: "Unexpected error" } });
+  const viaCause = new R.StageError("signing", "Phantom failed", { submitted: false, cause: wrapped });
+  t.ok("nested wallet error code -32603 is extracted (needed to show the retry options)", R.describeError(viaCause).walletErrorCode === -32603);
+  t.ok("recorded wallet code wins when present", R.describeError(new R.StageError("signing", "x", { submitted: false, walletCode: -32603, cause: new Error("plain") })).walletErrorCode === -32603);
+  t.ok("no wallet code -> null (not invented)", R.describeError(new R.StageError("signing", "x", { submitted: false, cause: new Error("plain") })).walletErrorCode === null);
+}
 process.exit(t.done("signing pipeline + withdrawal math") ? 1 : 0);

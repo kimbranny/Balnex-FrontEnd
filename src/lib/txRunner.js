@@ -71,8 +71,9 @@ export function describeError(error) {
     transactionFormat: details.transactionFormat ?? null,
     fallbackNotes: details.fallbackNotes ?? null,
     signingAttempts: details.attempts ?? null,
-    walletErrorCode: inner?.code ?? null,
-    walletErrorMessage: inner?.message ?? null,
+    // Wallet adapters wrap Phantom's {code, message} one level down (err.error), so look there too.
+    walletErrorCode: details.walletCode ?? inner?.code ?? inner?.error?.code ?? null,
+    walletErrorMessage: inner?.error?.message ?? inner?.message ?? null,
     signature: details.signature ?? null,
     instructionIndex: details.instructionIndex ?? null,
     programError: details.programError ?? null,
