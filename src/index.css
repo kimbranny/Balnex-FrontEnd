@@ -1932,3 +1932,6 @@ textarea:focus {
   .hero-trust { flex-direction: column; align-items: center; gap: 6px; }
   .tx-step span:last-child { font-size: .66rem; }
 }
+
+.diagnostics summary { padding: 10px 0; font-weight: 600; }
+.diag-copy { width: 100%; margin-bottom: 6px; }

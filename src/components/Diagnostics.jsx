@@ -16,12 +16,14 @@ export default function Diagnostics({ data }) {
   }
 
   return (
-    <details className="diagnostics">
-      <summary>Technical details</summary>
-      <pre className="diag-pre">{text}</pre>
-      <button type="button" className="text-button" onClick={copy}>
-        Copy diagnostics
+    <div className="diagnostics">
+      <button type="button" className="primary diag-copy" onClick={copy}>
+        Copy technical details
       </button>
-    </details>
+      <details open>
+        <summary>Technical details (tap to hide)</summary>
+        <pre className="diag-pre">{text}</pre>
+      </details>
+    </div>
   );
 }
