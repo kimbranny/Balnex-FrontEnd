@@ -30,7 +30,18 @@ const SELF_TEST_CASES = [
   { id: "legacy-confirmed", label: "Legacy message, confirmed blockhash", version: "legacy", commitment: "confirmed" },
   { id: "v0-confirmed", label: "V0 message, confirmed blockhash", version: "v0", commitment: "confirmed" },
   { id: "v0-finalized", label: "V0 message, finalized blockhash", version: "v0", commitment: "finalized" },
+  // Bisect cases: re-sign pieces of the LAST built pool transaction (never sent). Run "Review pool
+  // cost" first so there is a transaction to split.
+  { id: "pool-all-static", label: "Pool tx: all instructions, V0 without lookup table", version: "v0", commitment: "confirmed", pool: "all" },
+  { id: "pool-wsol-only", label: "Pool tx: only the SOL wrap/unwrap instructions", version: "v0", commitment: "confirmed", pool: "wsol" },
+  { id: "pool-raydium-only", label: "Pool tx: only the Raydium instruction (with its lookup table)", version: "v0", commitment: "confirmed", pool: "raydium" },
 ];
+const BASE_PROGRAMS = new Set([
+  "11111111111111111111111111111111",
+  "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+]);
 // A Solana blockhash only lives ~60-90s and the SDK's one may already be several seconds old when the
 // plan is built, so a plan is reused for at most this long (and is also re-checked against the chain).
 const PLAN_MAX_AGE_MS = 15000;
@@ -56,6 +67,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   // Synchronous guard: state updates are async, so a fast double-click could otherwise start two
   // preparations before `busy` renders. Only one preparation can run at a time.
   const preparing = useRef(false);
+  const lastPoolTx = useRef(null); // last built pool transaction, only for the sign-only bisect tests
   // After an RPC rate limit the user must wait before preparing again (no automatic restart).
   const [cooldownUntil, setCooldownUntil] = useState(0);
   const [clockNow, setClockNow] = useState(Date.now());
@@ -256,16 +268,33 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       return;
     }
     let line;
+    let line0 = c.label;
     try {
-      const message = new TransactionMessage({
-        payerKey: publicKey,
-        recentBlockhash: blockhash,
-        instructions: [SystemProgram.transfer({ fromPubkey: publicKey, toPubkey: publicKey, lamports: 1 })],
-      });
-      await signTransaction(new VersionedTransaction(c.version === "v0" ? message.compileToV0Message() : message.compileToLegacyMessage()));
-      line = `${c.label}: Phantom signed OK (not sent)`;
+      let versioned;
+      if (c.pool) {
+        const src = lastPoolTx.current;
+        if (!src || !src.message?.addressTableLookups) throw new Error("Run Review pool cost first so there is a pool transaction to split.");
+        const tables = (
+          await Promise.all(src.message.addressTableLookups.map((l) => connection.getAddressLookupTable(l.accountKey).then((r) => r.value)))
+        ).filter(Boolean);
+        const all = TransactionMessage.decompile(src.message, { addressLookupTableAccounts: tables }).instructions;
+        const isRay = (ix) => !BASE_PROGRAMS.has(ix.programId.toBase58());
+        const ixs = c.pool === "all" ? all : c.pool === "wsol" ? all.filter((ix) => !isRay(ix)) : all.filter(isRay);
+        const msg = new TransactionMessage({ payerKey: publicKey, recentBlockhash: blockhash, instructions: ixs });
+        versioned = new VersionedTransaction(msg.compileToV0Message(c.pool === "raydium" ? tables : []));
+        line0 = `${c.label} [${ixs.length} instr, ${versioned.serialize().length} bytes]`;
+      } else {
+        const message = new TransactionMessage({
+          payerKey: publicKey,
+          recentBlockhash: blockhash,
+          instructions: [SystemProgram.transfer({ fromPubkey: publicKey, toPubkey: publicKey, lamports: 1 })],
+        });
+        versioned = new VersionedTransaction(c.version === "v0" ? message.compileToV0Message() : message.compileToLegacyMessage());
+      }
+      await signTransaction(versioned);
+      line = `${line0}: Phantom signed OK (not sent)`;
     } catch (err) {
-      line = `${c.label}: PHANTOM FAILED (${err?.error?.code ?? err?.code ?? "?"} ${err?.error?.message || err?.message})`;
+      line = `${line0}: PHANTOM FAILED (${err?.error?.code ?? err?.code ?? "?"} ${err?.error?.message || err?.message})`;
     }
     setDiag((prev) => ({ ...(prev || {}), walletSelfTest: [...(prev?.walletSelfTest || []), line] }));
     notify(line, line.includes("FAILED") ? "error" : "success");
@@ -287,6 +316,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     const raydium = await getRaydium();
     const prepared = await prepareCreatePool(raydium, { mintInfo, tokenRaw, solRaw, legacy });
     const tx = prepared.built.transaction;
+    lastPoolTx.current = tx || null;
     if (!tx) {
       throw new StageError("prepare", "The Raydium SDK didn't return a transaction to sign.", { submitted: false });
     }
