@@ -10,6 +10,7 @@ import { getMint, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-to
 import BN from "bn.js";
 import { CLUSTER, WSOL_MINT } from "../config";
 import { StageError } from "./txRunner";
+import { loadFeeConfigs, describeFeeConfigError } from "./feeConfigs";
 
 let cached = { key: "", promise: null };
 
@@ -106,13 +107,9 @@ export async function prepareCreatePool(raydium, { mintInfo, tokenRaw, solRaw, l
 
   let feeConfigs;
   try {
-    feeConfigs = await raydium.api.getCpmmConfigs();
+    feeConfigs = await loadFeeConfigs(raydium, CLUSTER);
   } catch (err) {
-    throw new StageError(
-      "prepare",
-      `Couldn't load Raydium's fee configuration (${err?.message || "network error"}). Try again in a moment.`,
-      { submitted: false, cause: err }
-    );
+    throw new StageError("prepare", describeFeeConfigError(err), { submitted: false, cause: err });
   }
   if (!Array.isArray(feeConfigs) || feeConfigs.length === 0) {
     throw new StageError("prepare", "Raydium returned no fee configurations for this network.", { submitted: false });
