@@ -1,5 +1,5 @@
 import { loadSrc } from "./load.mjs";
-const { createRpcFetch, parseRetryAfterMs, classifyRpcError } = await loadSrc("lib/rpc.js");
+const { createRpcFetch, parseRetryAfterMs, classifyRpcError, startRpcTrace, describeEndpoint } = await loadSrc("lib/rpc.js");
 let pass = 0, fail = 0;
 const check = (name, ok) => { ok ? pass++ : (fail++, console.log("FAIL", name)); };
 const body = (m, p = []) => JSON.stringify({ jsonrpc: "2.0", id: 1, method: m, params: p });
@@ -39,6 +39,13 @@ const mk = (handler, o = {}) => {
   await Promise.all(Array.from({ length: 12 }, (_, i) => t.f("u", { body: body("getBalance", [i]) }))); check("concurrency capped", peak <= 3 && t.calls.length === 12); }
 // network error retried then surfaced
 { let n = 0; const t = mk(() => { n++; throw new TypeError("Failed to fetch"); }); let err; try { await t.f("u", { body: body("getSlot") }); } catch (e) { err = e; } check("network error bounded then thrown", err && n === 4); }
+// tracing: per-method counts, retries, 429s, Retry-After
+{ const t = mk((n) => (n === 1 ? resp(429, "x", { "retry-after": "1" }) : resp(200))); const tr = startRpcTrace();
+  await t.f("u", { body: body("getAccountInfo") }); await t.f("u", { body: body("getBalance") }); const r = tr.stop();
+  check("trace counts requests and methods", r.requests === 3 && r.byMethod.getAccountInfo === 2 && r.byMethod.getBalance === 1);
+  check("trace records 429 + retry + Retry-After", r.rateLimited === 1 && r.retries === 1 && r.rateLimitedByMethod.getAccountInfo === 1 && r.retryAfterMs === 1000);
+  await t.f("u", { body: body("getSlot") }); check("trace stops counting after stop()", tr.snapshot().requests === 3); }
+check("endpoint label hides path/key", !describeEndpoint("https://x.example.com/v2/SECRETKEY?api-key=abc").includes("SECRET") && describeEndpoint("https://api.devnet.solana.com").includes("public"));
 // helpers
 check("parseRetryAfter seconds", parseRetryAfterMs("3") === 3000);
 check("parseRetryAfter date", Math.abs(parseRetryAfterMs(new Date(5000).toUTCString(), 1000) - 4000) < 1000);

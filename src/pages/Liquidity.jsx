@@ -11,7 +11,7 @@ import { markLiquidityCreated, markLiquidityRemoved, useActiveLaunch } from "../
 import RemoveLiquidity from "../components/RemoveLiquidity";
 import { deletePoolRecord, loadPoolRecords, savePoolRecord, verifyPool } from "../lib/pools";
 import { loadRaydium, prepareCreatePool, readMint } from "../lib/raydium";
-import { classifyRpcError, rpcStats } from "../lib/rpc";
+import { classifyRpcError, describeEndpoint, rpcStats, startRpcTrace } from "../lib/rpc";
 import {
   StageError,
   inspectTransaction,
@@ -47,6 +47,18 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   const notify = useToast();
 
   const [busy, setBusy] = useState(false);
+  // Synchronous guard: state updates are async, so a fast double-click could otherwise start two
+  // preparations before `busy` renders. Only one preparation can run at a time.
+  const preparing = useRef(false);
+  // After an RPC rate limit the user must wait before preparing again (no automatic restart).
+  const [cooldownUntil, setCooldownUntil] = useState(0);
+  const [clockNow, setClockNow] = useState(Date.now());
+  useEffect(() => {
+    if (cooldownUntil <= Date.now()) return undefined;
+    const id = setInterval(() => setClockNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [cooldownUntil]);
+  const cooldownSec = Math.max(0, Math.ceil((cooldownUntil - clockNow) / 1000));
   const [error, setError] = useState("");
   const [errInfo, setErrInfo] = useState(null);
   const [diag, setDiag] = useState(null);
@@ -329,27 +341,61 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     };
   }
 
+  // Runs buildCreatePlan while counting every RPC request it makes (per method), so a failure
+  // reports real numbers. On a rate limit the error says so and starts a cooldown. Never retries
+  // the preparation itself and never touches signing.
+  async function buildCreatePlanTraced(legacy = false) {
+    const trace = startRpcTrace();
+    const info = () => ({
+      ...trace.stop(),
+      endpoint: describeEndpoint(ENDPOINT),
+      build: import.meta.env.VITE_VERCEL_GIT_COMMIT_SHA || "unknown",
+    });
+    try {
+      const plan = await buildCreatePlan(legacy);
+      const rpc = info();
+      console.log("[BALNEX] pool preparation RPC usage", rpc);
+      return { ...plan, rpcUsage: rpc };
+    } catch (err) {
+      const rpc = info();
+      const limited = rpc.rateLimited > 0 || classifyRpcError(err) === "rate_limit";
+      console.error("[BALNEX] pool preparation failed; RPC usage", rpc);
+      const wrapped =
+        err instanceof StageError ? err : new StageError("prepare", err?.message || String(err), { submitted: false, cause: err });
+      wrapped.details = { ...wrapped.details, submitted: false, rateLimited: limited, extra: { ...(wrapped.details?.extra || {}), rpc } };
+      if (limited) {
+        const wait = Math.max(30000, rpc.retryAfterMs || 0);
+        setCooldownUntil(Date.now() + wait);
+        setClockNow(Date.now());
+      }
+      throw wrapped;
+    }
+  }
+
   // User-requested retry: rebuilds the pool transaction from fresh chain state and a fresh
   // blockhash and returns to the cost review. Nothing is signed until the user confirms again.
   async function handleRetryBuild({ legacy = false, method = "sign" } = {}) {
-    if (busy) return;
+    if (busy || preparing.current || cooldownSec > 0) return;
     clearFailure();
     setPlan(null);
     if (!selected) return;
     setSignMethod(method);
+    preparing.current = true;
     setBusy(true);
     setStage("Rebuilding from fresh on-chain data…");
     try {
-      setPlan(await buildCreatePlan(legacy));
+      setPlan(await buildCreatePlanTraced(legacy));
     } catch (err) {
       fail(err);
     } finally {
+      preparing.current = false;
       setBusy(false);
       setStage("");
     }
   }
 
   async function handleReviewPool() {
+    if (preparing.current || cooldownSec > 0) return;
     clearFailure();
     setPlan(null);
     setSignMethod("sign");
@@ -363,14 +409,16 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       return;
     }
 
+    preparing.current = true;
     setBusy(true);
     setStage("Checking your token and simulating the pool…");
     try {
-      const next = await buildCreatePlan();
+      const next = await buildCreatePlanTraced();
       setPlan(next);
     } catch (err) {
       fail(err);
     } finally {
+      preparing.current = false;
       setBusy(false);
       setStage("");
     }
@@ -520,15 +568,15 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
             ) : null}
             {diag?.stage === "signing" && (
               <div className="button-row">
-                <button type="button" className="secondary-button compact" disabled={busy} onClick={() => handleRetryBuild({})}>
+                <button type="button" className="secondary-button compact" disabled={busy || cooldownSec > 0} onClick={() => handleRetryBuild({})}>
                   Rebuild and retry
                 </button>
                 {diag?.walletErrorCode === -32603 && (
                   <>
-                    <button type="button" className="secondary-button compact" disabled={busy} onClick={() => handleRetryBuild({ method: "signAndSend" })}>
+                    <button type="button" className="secondary-button compact" disabled={busy || cooldownSec > 0} onClick={() => handleRetryBuild({ method: "signAndSend" })}>
                       Rebuild, then use Phantom sign-and-send
                     </button>
-                    <button type="button" className="secondary-button compact" disabled={busy} onClick={() => handleRetryBuild({ legacy: true })}>
+                    <button type="button" className="secondary-button compact" disabled={busy || cooldownSec > 0} onClick={() => handleRetryBuild({ legacy: true })}>
                       Rebuild without lookup tables
                     </button>
                   </>
@@ -754,8 +802,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                     </div>
                   </div>
 
-                  <button className="primary" type="button" disabled={busy} onClick={handleReviewPool}>
-                    {busy ? stage || "Checking…" : "Review pool cost"}
+                  <button className="primary" type="button" disabled={busy || cooldownSec > 0} onClick={handleReviewPool}>
+                    {busy ? stage || "Checking…" : cooldownSec > 0 ? `RPC cooling down (${cooldownSec}s)` : "Review pool cost"}
                     {!busy && <span> →</span>}
                   </button>
                 </>

@@ -89,6 +89,17 @@ export function userMessage(error) {
   const stage = error?.stage || "unknown";
   const d = error?.details || {};
 
+  if ((stage === "prepare" || stage === "simulation") && d.rateLimited) {
+    const rpc = d.extra?.rpc;
+    return {
+      title: "RPC rate limit reached (HTTP 429)",
+      outcome: "Nothing was submitted. No SOL or tokens moved.",
+      body:
+        `The RPC endpoint${rpc?.endpoint ? ` (${rpc.endpoint})` : ""} refused requests while preparing the pool. ` +
+        "This is the network endpoint, not your wallet. BALNEX will not retry automatically: wait for the cooldown, then press Review again. " +
+        "A private Devnet RPC (VITE_SOLANA_RPC) avoids shared-endpoint limits.",
+    };
+  }
   if (stage === "prepare") {
     return {
       title: "Couldn't prepare the pool",

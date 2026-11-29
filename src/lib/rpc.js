@@ -12,6 +12,34 @@
 //    see the real error (e.g. the provider's own 429 text)
 export const rpcStats = { requests: 0, retries: 0, coalesced: 0, rateLimited: 0, failed: 0 };
 
+// Per-operation request tracing. `startRpcTrace()` counts every real HTTP request made until
+// `stop()`, per JSON-RPC method (evidence for "how many requests did this action cost?").
+const traces = new Set();
+export function startRpcTrace() {
+  const t = { requests: 0, retries: 0, rateLimited: 0, coalesced: 0, byMethod: {}, rateLimitedByMethod: {}, retryAfterMs: null };
+  traces.add(t);
+  return {
+    snapshot: () => ({ ...t, byMethod: { ...t.byMethod }, rateLimitedByMethod: { ...t.rateLimitedByMethod } }),
+    stop() {
+      traces.delete(t);
+      return { ...t, byMethod: { ...t.byMethod }, rateLimitedByMethod: { ...t.rateLimitedByMethod } };
+    },
+  };
+}
+const forTraces = (fn) => traces.forEach(fn);
+
+// Host-only label for display: never includes the path or query, where API keys usually live.
+export function describeEndpoint(url) {
+  try {
+    const host = new URL(url).host;
+    return host === "api.devnet.solana.com" || host === "api.mainnet-beta.solana.com"
+      ? `${host} (public shared endpoint)`
+      : `${host} (custom endpoint)`;
+  } catch {
+    return "unknown";
+  }
+}
+
 const NO_RETRY_METHODS = new Set(["sendTransaction", "sendRawTransaction"]);
 const RETRY_STATUS = new Set([429, 502, 503, 504]);
 
@@ -59,7 +87,7 @@ export function createRpcFetch({
     else active -= 1;
   }
 
-  async function attempt(url, init, retryable) {
+  async function attempt(url, init, retryable, methods) {
     let last = null;
     for (let n = 0; n <= maxRetries; n += 1) {
       await acquire();
@@ -67,6 +95,10 @@ export function createRpcFetch({
       let netErr = null;
       try {
         stats.requests += 1;
+        forTraces((t) => {
+          t.requests += 1;
+          methods.forEach((m) => (t.byMethod[m] = (t.byMethod[m] || 0) + 1));
+        });
         res = await baseFetch(url, init);
       } catch (err) {
         netErr = err;
@@ -76,7 +108,13 @@ export function createRpcFetch({
       if (res && !RETRY_STATUS.has(res.status)) {
         return { status: res.status, statusText: res.statusText, headers: [...res.headers.entries()], text: await res.text() };
       }
-      if (res?.status === 429) stats.rateLimited += 1;
+      if (res?.status === 429) {
+        stats.rateLimited += 1;
+        forTraces((t) => {
+          t.rateLimited += 1;
+          methods.forEach((m) => (t.rateLimitedByMethod[m] = (t.rateLimitedByMethod[m] || 0) + 1));
+        });
+      }
       if (res) last = { status: res.status, statusText: res.statusText, headers: [...res.headers.entries()], text: await res.text(), retryAfter: res.headers.get("retry-after") };
       if (!retryable || n === maxRetries) {
         if (res) return last;
@@ -85,6 +123,10 @@ export function createRpcFetch({
       }
       stats.retries += 1;
       const hinted = parseRetryAfterMs(last?.retryAfter);
+      forTraces((t) => {
+        t.retries += 1;
+        if (hinted != null) t.retryAfterMs = hinted;
+      });
       const backoff = Math.min(maxDelayMs, baseDelayMs * 2 ** n) * (0.5 + random() * 0.5); // jitter
       await sleep(Math.min(maxDelayMs, hinted ?? backoff));
     }
@@ -99,13 +141,16 @@ export function createRpcFetch({
 
     let promise;
     if (isWrite || !body) {
-      promise = attempt(url, init, retryable);
+      promise = attempt(url, init, retryable, methods);
     } else {
       const key = `${url}\n${body}`;
       promise = inflight.get(key);
-      if (promise) stats.coalesced += 1;
+      if (promise) {
+        stats.coalesced += 1;
+        forTraces((t) => (t.coalesced += 1));
+      }
       else {
-        promise = attempt(url, init, retryable).finally(() => inflight.delete(key));
+        promise = attempt(url, init, retryable, methods).finally(() => inflight.delete(key));
         inflight.set(key, promise);
       }
     }
