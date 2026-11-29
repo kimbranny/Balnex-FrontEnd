@@ -5,6 +5,7 @@ import { prepareAddLiquidity } from "../lib/raydium";
 import { StageError, inspectTransaction, signSendConfirm, simulateWithCost, toFailure } from "../lib/txRunner";
 import { explorerTx, fromRawUnits, shorten, toRawUnits } from "../lib/utils";
 import Diagnostics from "./Diagnostics";
+import TxSteps from "./TxSteps";
 
 const SLIPPAGE_OPTIONS = [0.5, 1, 3];
 const PERCENTS = [25, 50, 75, 90];
@@ -287,6 +288,7 @@ export default function AddLiquidity({
         in addition. You receive LP tokens for your share. Nothing is sent until you confirm in your wallet.
       </small>
 
+      {busy && <TxSteps stage={stage} />}
       <button type="button" className="primary" disabled={!canSubmit} onClick={handleAdd}>
         {busy ? stage || "Working…" : tokenUi > 0 ? "Confirm: add liquidity" : "Enter an amount"}
       </button>

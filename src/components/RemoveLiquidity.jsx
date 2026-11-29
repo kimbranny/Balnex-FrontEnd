@@ -4,6 +4,7 @@ import { lpForPercent, estimateOutputs, minOutput } from "../lib/liquidityMath";
 import { StageError, inspectTransaction, signSendConfirm, simulateWithCost, toFailure } from "../lib/txRunner";
 import { explorerTx, fromRawUnits, shorten } from "../lib/utils";
 import Diagnostics from "./Diagnostics";
+import TxSteps from "./TxSteps";
 
 const SLIPPAGE_OPTIONS = [0.5, 1, 3];
 const fmt = (n) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 6 });
@@ -254,6 +255,7 @@ export default function RemoveLiquidity({
             tolerance. Wrapped SOL from the pool is returned to you as SOL.
           </small>
 
+          {busy && <TxSteps stage={stage} />}
           <button type="button" className="danger-button" disabled={busy || burn <= 0n} onClick={handleWithdraw}>
             <span aria-hidden="true">⊖</span> {busy ? stage || "Working…" : percent ? `Confirm: remove ${percent}%` : "Choose an amount"}
           </button>

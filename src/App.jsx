@@ -28,6 +28,7 @@ import Manage from "./pages/Manage";
 import { getMetadataStorageStatus, uploadMetadata } from "./lib/metadataUpload";
 import { hasOffchainContent, validateMetadataFields } from "./lib/offchainMetadata";
 import RpcStatusBanner from "./components/RpcStatusBanner";
+import { Features, Hero, Journey } from "./components/Landing";
 import Trending from "./pages/Trending";
 
 const MAX_U64 = 18446744073709551615n;
@@ -630,18 +631,15 @@ export default function App() {
 
         {page === "create" && !launch && !createdToken && (
           <>
-            <section className="intro">
-              <div className="status">
-                <span className="status-dot" />
-                SOLANA TOKEN LAUNCHPAD
-              </div>
-              <h1>
-                Launch your own<span> token.</span>
-              </h1>
-              <p>Create, secure and list a Solana token in minutes.</p>
-            </section>
+            <Hero
+              connected={connected && Boolean(publicKey)}
+              address={publicKey ? shorten(publicKey.toBase58(), 4, 4) : ""}
+              network={CLUSTER}
+              onCreate={() => document.getElementById("create-form")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              onConnect={openConnect}
+            />
 
-            <section className="panel guided-panel">
+            <section className="panel guided-panel" id="create-form">
               <div className="guided-progress">
                 <div className="guided-progress-meta">
                   <span>
@@ -996,6 +994,9 @@ export default function App() {
                 </div>
               )}
             </section>
+
+            <Journey />
+            <Features />
           </>
         )}
 

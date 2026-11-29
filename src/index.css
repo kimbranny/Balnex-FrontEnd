@@ -1888,3 +1888,47 @@ textarea:focus {
   .pool-actions > * { flex: 1 1 100%; text-align: center; }
   .copy-row span { min-width: 0; }
 }
+
+/* ---- Landing / hero ---- */
+.hero { display: grid; gap: 16px; padding: 28px 0 8px; text-align: center; justify-items: center; }
+.hero h1 { font-size: clamp(2.2rem, 7vw, 3.8rem); line-height: 1.05; margin: 0; letter-spacing: -0.02em; }
+.hero h1 span { color: var(--accent); text-shadow: 0 0 28px rgba(255, 43, 214, 0.45); }
+.hero-sub { max-width: 640px; margin: 0; color: var(--muted); font-size: 1.05rem; line-height: 1.55; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; align-items: center; }
+.hero-actions .hero-cta { width: auto; min-width: 200px; }
+.hero-wallet { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 999px; border: 1px solid rgba(61, 220, 151, 0.35); background: rgba(61, 220, 151, 0.08); color: var(--success); font-size: .9rem; }
+.hero-trust { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 18px; justify-content: center; color: var(--subtle); font-size: .82rem; }
+.hero-trust li::before { content: "✓ "; color: var(--accent); }
+
+.landing-section { margin-top: 40px; display: grid; gap: 16px; }
+.journey { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; counter-reset: j; }
+.journey-step { position: relative; padding: 16px; border-radius: var(--radius); border: 1px solid var(--border); background: linear-gradient(160deg, rgba(74, 35, 146, .22), rgba(23, 21, 30, .85)); display: grid; gap: 6px; }
+.journey-step p { margin: 0; color: var(--muted); font-size: .88rem; line-height: 1.45; }
+.journey-num { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: .85rem; background: var(--accent-soft); color: var(--accent-hover); border: 1px solid rgba(255, 43, 214, .4); }
+.feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.feature-card { padding: 18px; border-radius: var(--radius); border: 1px solid var(--border); background: rgba(23, 21, 30, .8); backdrop-filter: blur(6px); display: grid; gap: 8px; align-content: start; transition: border-color .2s, box-shadow .2s, transform .2s; }
+.feature-card:hover { border-color: rgba(255, 43, 214, .5); box-shadow: 0 0 24px rgba(255, 43, 214, .12); transform: translateY(-2px); }
+.feature-card p { margin: 0; color: var(--muted); font-size: .88rem; line-height: 1.45; }
+.feature-icon { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-hover); }
+
+/* ---- Transaction progress ---- */
+.tx-steps { list-style: none; margin: 4px 0; padding: 0; display: flex; justify-content: space-between; gap: 6px; }
+.tx-step { flex: 1; display: grid; justify-items: center; gap: 4px; font-size: .72rem; color: var(--subtle); position: relative; }
+.tx-step:not(:last-child)::after { content: ""; position: absolute; top: 13px; left: calc(50% + 16px); right: calc(-50% + 16px); height: 2px; background: var(--border); }
+.tx-step-done:not(:last-child)::after { background: var(--accent); }
+.tx-dot { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; border: 1px solid var(--border); background: var(--surface); }
+.tx-step-done { color: var(--muted); } .tx-step-done .tx-dot { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.tx-step-active { color: #fff; } .tx-step-active .tx-dot { border-color: var(--accent); box-shadow: 0 0 0 0 rgba(255, 43, 214, .6); animation: tx-pulse 1.4s infinite; }
+.tx-step-failed { color: var(--danger); } .tx-step-failed .tx-dot { border-color: var(--danger); color: var(--danger); }
+@keyframes tx-pulse { 70% { box-shadow: 0 0 0 9px rgba(255, 43, 214, 0); } 100% { box-shadow: 0 0 0 0 rgba(255, 43, 214, 0); } }
+@media (prefers-reduced-motion: reduce) { .tx-step-active .tx-dot { animation: none; } .feature-card { transition: none; } }
+
+@media (max-width: 860px) { .journey, .feature-grid { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 560px) {
+  .journey, .feature-grid { grid-template-columns: 1fr; }
+  .hero { padding-top: 16px; }
+  .hero-actions { width: 100%; }
+  .hero-actions .hero-cta { width: 100%; }
+  .hero-trust { flex-direction: column; align-items: center; gap: 6px; }
+  .tx-step span:last-child { font-size: .66rem; }
+}

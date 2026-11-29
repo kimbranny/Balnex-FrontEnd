@@ -8,7 +8,7 @@
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "node tests/feeGuards.test.mjs && node tests/signing.test.mjs && node tests/utils.test.mjs && node tests/analytics.test.mjs && node tests/poolMetrics.test.mjs && node tests/rpc.test.mjs && node tests/rpcConfig.test.mjs && node tests/offchainMetadata.test.mjs && node tests/addLiquidity.test.mjs"
+    "test": "node tests/feeGuards.test.mjs && node tests/signing.test.mjs && node tests/utils.test.mjs && node tests/analytics.test.mjs && node tests/poolMetrics.test.mjs && node tests/rpc.test.mjs && node tests/rpcConfig.test.mjs && node tests/offchainMetadata.test.mjs && node tests/addLiquidity.test.mjs && node tests/txStages.test.mjs"
   },
   "dependencies": {
     "@raydium-io/raydium-sdk-v2": "0.2.87-alpha",

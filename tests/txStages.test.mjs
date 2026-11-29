@@ -1,0 +1,12 @@
+import { loadSrc, makeRunner } from "./load.mjs";
+const M = await loadSrc("lib/txStages.js");
+const t = makeRunner();
+t.ok("empty stage -> hidden", M.txStageIndex("") === -1 && M.txStageIndex(undefined) === -1);
+t.ok("build", M.txStageIndex("Building the deposit…") === 0 && M.txStageIndex("Rebuilding from fresh on-chain data…") === 0);
+t.ok("check", M.txStageIndex("Inspecting the transaction…") === 1 && M.txStageIndex("Simulating…") === 1);
+t.ok("approve", M.txStageIndex("Waiting for Phantom approval…") === 2);
+t.ok("send", M.txStageIndex("Sending…") === 3);
+t.ok("confirm", M.txStageIndex("Waiting for confirmation…") === 4 && M.txStageIndex("Refreshing your position…") === 4);
+t.ok("unknown stage falls back to first step, never throws", M.txStageIndex("Something new") === 0);
+t.ok("5 steps", M.TX_STEPS.length === 5);
+process.exit(t.done("tx progress stages") ? 1 : 0);
