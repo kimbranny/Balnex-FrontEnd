@@ -9,6 +9,7 @@ import LaunchCard from "../components/LaunchCard";
 import PoolPanel from "../components/PoolPanel";
 import { markLiquidityCreated, markLiquidityRemoved, useActiveLaunch } from "../lib/launch";
 import AddLiquidity from "../components/AddLiquidity";
+import { createPoolPreview, fmtAmount } from "../lib/poolMetrics";
 import RemoveLiquidity from "../components/RemoveLiquidity";
 import { deletePoolRecord, loadPoolRecords, savePoolRecord, verifyPool } from "../lib/pools";
 import { loadRaydium, prepareCreatePool, readMint } from "../lib/raydium";
@@ -116,6 +117,9 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     [walletTokens.tokens]
   );
   const selected = usable.find((token) => token.mint === selectedMint) || null;
+  const createPreview = selected
+    ? createPoolPreview({ tokenAmount, solAmount, balanceUi: Number(fromRawUnits(selected.raw, selected.decimals)) })
+    : null;
 
   useEffect(() => {
     if (initialMint) setSelectedMint(initialMint);
@@ -788,6 +792,27 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                   <strong>{solAmount || "0"}</strong>
                 </div>
               </div>
+
+              {createPreview && (
+                <div className="notice">
+                  <span className="notice-icon">ⓘ</span>
+                  <div>
+                    <strong>Starting price: {fmtAmount(createPreview.solPerToken, 10)} SOL per {selected?.symbol || "token"}</strong>
+                    <p>
+                      1 SOL = {fmtAmount(createPreview.tokensPerSol, 4)} {selected?.symbol || "tokens"}. The ratio you enter sets the
+                      pool's opening price.
+                      {createPreview.shareOfBalancePct != null && ` You're depositing ${fmtAmount(createPreview.shareOfBalancePct, 2)}% of your balance.`}{" "}
+                      Estimated price impact of a 0.1 SOL buy: ≈ {fmtAmount(createPreview.impactPct, 2)}% (constant-product maths, before
+                      trading fees).
+                    </p>
+                    {createPreview.warnings.map((w) => (
+                      <p key={w}>
+                        <strong>⚠ {w}</strong>
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {plan ? (
                 <div className="cost-box">

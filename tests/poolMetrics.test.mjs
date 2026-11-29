@@ -26,4 +26,14 @@ t.ok("status: verified -> Active", M.poolStatusBadge({ status: "verified" }).lab
 t.ok("status: emptied/not_found/invalid/error", M.poolStatusBadge({ status: "emptied" }).label === "Liquidity Removed" && /Not found/.test(M.poolStatusBadge({ status: "not_found" }).label) && /mismatch/.test(M.poolStatusBadge({ status: "invalid" }).label) && M.poolStatusBadge({ status: "error" }).label === "Unable to Verify");
 t.ok("GMGN only on mainnet", M.gmgnUrl("MINT", "devnet") === null && M.gmgnUrl("MINT", "mainnet") === "https://gmgn.ai/sol/token/MINT");
 t.ok("fmtAmount never prints NaN", M.fmtAmount(NaN) === "Unavailable");
+// ---- createPoolPreview ----
+const pc = M.createPoolPreview;
+const p1 = pc({ tokenAmount: "1000000", solAmount: "1", balanceUi: 2000000 });
+t.ok("preview: starting price", near(p1.solPerToken, 1e-6) && p1.tokensPerSol === 1000000);
+t.ok("preview: 0.1 SOL buy into a 1 SOL pool moves price ~9.09%", near(p1.impactPct, (0.1 / 1.1) * 100));
+t.ok("preview: 50% of balance and no warnings on a healthy pool", p1.shareOfBalancePct === 50 && p1.warnings.length === 0);
+t.ok("preview: very thin pool warns", pc({ tokenAmount: "10", solAmount: "0.5", balanceUi: 100 }).warnings.some((w) => /Thin pool/.test(w)));
+t.ok("preview: depositing all tokens warns", pc({ tokenAmount: "100", solAmount: "5", balanceUi: 100 }).warnings.some((w) => /ALL of your tokens/.test(w)));
+t.ok("preview: more than balance warns", pc({ tokenAmount: "101", solAmount: "5", balanceUi: 100 }).warnings.some((w) => /more tokens than your wallet/.test(w)));
+t.ok("preview: invalid or empty input -> null", pc({ tokenAmount: "", solAmount: "1" }) === null && pc({ tokenAmount: "abc", solAmount: "1" }) === null);
 process.exit(t.done("pool metrics") ? 1 : 0);

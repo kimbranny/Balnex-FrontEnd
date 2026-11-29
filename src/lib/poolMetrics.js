@@ -60,3 +60,31 @@ export function gmgnUrl(mint, cluster) {
 }
 
 export const fmtAmount = (n, max = 6) => (Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: max }) : "Unavailable");
+
+// ---- Pool creation preview ---------------------------------------------------------------------
+// Estimates shown BEFORE creating a pool, from the two amounts the user typed. Constant-product
+// maths, ignoring trading fees. Estimates only: nothing here reads the chain.
+export const PROBE_BUY_SOL = 0.1;
+
+export function createPoolPreview({ tokenAmount, solAmount, balanceUi }) {
+  const t = Number(tokenAmount);
+  const s = Number(solAmount);
+  if (!(t > 0) || !(s > 0)) return null;
+  // Price impact of a buy of PROBE_BUY_SOL against this starting pool: dx / (x + dx).
+  const impactPct = (PROBE_BUY_SOL / (s + PROBE_BUY_SOL)) * 100;
+  const warnings = [];
+  if (balanceUi > 0 && t > balanceUi) warnings.push("You entered more tokens than your wallet holds.");
+  if (balanceUi > 0 && t === balanceUi) warnings.push("This deposits ALL of your tokens; you'll hold none besides your LP tokens.");
+  if (impactPct >= 10) {
+    warnings.push(
+      `Thin pool: a ${PROBE_BUY_SOL} SOL buy would move the price about ${impactPct.toFixed(1)}%. A larger SOL side makes the price steadier.`
+    );
+  }
+  return {
+    solPerToken: s / t,
+    tokensPerSol: t / s,
+    impactPct,
+    shareOfBalancePct: balanceUi > 0 ? (t / balanceUi) * 100 : null,
+    warnings,
+  };
+}
