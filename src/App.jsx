@@ -25,6 +25,8 @@ import { getActiveLaunch, startLaunch, useActiveLaunch } from "./lib/launch";
 import { createMetadataInstruction } from "./lib/metadata";
 import { MAX_NAME_BYTES, MAX_SYMBOL_BYTES } from "./lib/metadataCodec";
 import Manage from "./pages/Manage";
+import { getMetadataStorageStatus, uploadMetadata } from "./lib/metadataUpload";
+import { hasOffchainContent, validateMetadataFields } from "./lib/offchainMetadata";
 import RpcStatusBanner from "./components/RpcStatusBanner";
 import Trending from "./pages/Trending";
 
@@ -67,7 +69,7 @@ const FAQS = [
   {
     question: "Why doesn't my token name show in Phantom or explorers?",
     answer:
-      "New tokens get on-chain metadata with your name and symbol, so wallets and explorers can display them. Your logo and description are shown inside BALNEX only, because BALNEX has no image hosting yet. Tokens created before this update have no metadata.",
+      "New tokens get on-chain metadata with your name and symbol, so wallets and explorers can display them. When the site owner has enabled metadata hosting, your logo, description and links are also stored on IPFS and attached on-chain. On deployments without hosting they are shown inside BALNEX only. Tokens created before this update have no metadata.",
   },
   {
     question: "What is Raydium liquidity?",
@@ -114,6 +116,19 @@ export default function App() {
   const [name, setName] = useState("");
   const [symbol, setSymbol] = useState("");
   const [description, setDescription] = useState("");
+  // Optional links, stored in the token's off-chain metadata (only when hosting is configured).
+  const [website, setWebsite] = useState("");
+  const [twitter, setTwitter] = useState("");
+  const [telegram, setTelegram] = useState("");
+  // null = still checking, true/false once /api/metadata answered. Never assumed to be true.
+  const [storageReady, setStorageReady] = useState(null);
+  useEffect(() => {
+    let live = true;
+    getMetadataStorageStatus().then((s) => live && setStorageReady(s.configured));
+    return () => {
+      live = false;
+    };
+  }, []);
   const [supply, setSupply] = useState("1000000000");
   const [decimals, setDecimals] = useState("9");
   const [mintAuthority, setMintAuthority] = useState("revoke");
@@ -192,6 +207,13 @@ export default function App() {
     if (BigInt(supply) * 10n ** BigInt(decimals) > MAX_U64) {
       return "That supply is too large for the chosen decimals. Lower the supply or the decimals.";
     }
+    if (storageReady) {
+      try {
+        validateMetadataFields({ name, symbol, description, website, twitter, telegram });
+      } catch (linkErr) {
+        return linkErr.message;
+      }
+    }
     return "";
   }
 
@@ -248,6 +270,22 @@ export default function App() {
     setCreateError("");
 
     try {
+      // Off-chain metadata (logo, description, links) is uploaded FIRST. Nothing touches the wallet
+      // or the chain until it succeeds, so a failed upload never leaves a half-created token.
+      let metadataUri = "";
+      if (storageReady && hasOffchainContent({ image, description, website, twitter, telegram })) {
+        metadataUri = await uploadMetadata({
+          name,
+          symbol,
+          description,
+          website,
+          twitter,
+          telegram,
+          // Only a locally uploaded file (data URL) can be hosted; anything else is left out.
+          image: typeof image === "string" && image.startsWith("data:image/") ? image : null,
+        });
+      }
+
       // Generate a new mint account for this token.
       const mintKeypair = Keypair.generate();
 
@@ -333,7 +371,7 @@ export default function App() {
           owner: publicKey,
           name: name.trim(),
           symbol,
-          uri: "",
+          uri: metadataUri,
           isMutable: updateAuthority !== "revoke",
         });
         transaction.add(metadataInstruction);
@@ -414,6 +452,8 @@ export default function App() {
         mintRevoked: mintAuthority === "revoke",
         freezeRevoked: freezeAuthority === "revoke",
         metadataAttached,
+        // Only recorded when the metadata instruction really made it into the confirmed transaction.
+        metadataUri: metadataAttached ? metadataUri : "",
         updateRevoked: metadataAttached && updateAuthority === "revoke",
         image,
         createdAt: Date.now(),
@@ -458,6 +498,9 @@ export default function App() {
     setName("");
     setSymbol("");
     setDescription("");
+    setWebsite("");
+    setTwitter("");
+    setTelegram("");
     setSupply("1000000000");
     setDecimals("9");
     setMintAuthority("revoke");
@@ -685,6 +728,40 @@ export default function App() {
                       maxLength={500}
                     />
                     <small className="helper">{description.length}/500</small>
+                  </div>
+
+                  <div className="field">
+                    <label>Links (optional)</label>
+                    <div className="two-fields">
+                      <input
+                        aria-label="Website"
+                        placeholder="Website (https://…)"
+                        value={website}
+                        disabled={!storageReady}
+                        onChange={(e) => setWebsite(e.target.value)}
+                      />
+                      <input
+                        aria-label="X / Twitter"
+                        placeholder="X / Twitter (@handle)"
+                        value={twitter}
+                        disabled={!storageReady}
+                        onChange={(e) => setTwitter(e.target.value)}
+                      />
+                    </div>
+                    <input
+                      aria-label="Telegram"
+                      placeholder="Telegram (@username or t.me link)"
+                      value={telegram}
+                      disabled={!storageReady}
+                      onChange={(e) => setTelegram(e.target.value)}
+                    />
+                    <small className="helper">
+                      {storageReady === null
+                        ? "Checking whether metadata hosting is available…"
+                        : storageReady
+                          ? "Your logo, description and these links are stored on IPFS and attached to the token on-chain, so wallets and explorers can show them."
+                          : "Metadata hosting isn't enabled on this deployment, so your logo and description stay inside BALNEX and links can't be saved. The token still gets its on-chain name and symbol."}
+                    </small>
                   </div>
 
                   <div className="field">
@@ -965,6 +1042,14 @@ export default function App() {
                   View ↗
                 </a>
               </div>
+              {createdToken.metadataUri && (
+                <div className="review-row">
+                  <span>Metadata (IPFS)</span>
+                  <a href={createdToken.metadataUri} target="_blank" rel="noopener noreferrer">
+                    View ↗
+                  </a>
+                </div>
+              )}
             </div>
 
             <button

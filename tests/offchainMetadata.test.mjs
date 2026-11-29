@@ -1,0 +1,60 @@
+import { loadSrc } from "./load.mjs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+const m = await loadSrc("lib/offchainMetadata.js");
+let pass = 0, fail = 0;
+const check = (n, ok) => (ok ? pass++ : (fail++, console.log("FAIL", n)));
+const throwsMsg = (fn, re) => { try { fn(); return false; } catch (e) { return re.test(e.message); } };
+const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
+const dataUrl = (type, buf) => `data:${type};base64,${buf.toString("base64")}`;
+
+check("png accepted", m.decodeImageDataUrl(dataUrl("image/png", png)).type === "image/png");
+check("declared type must match content", throwsMsg(() => m.decodeImageDataUrl(dataUrl("image/png", Buffer.from("<svg/>"))), /valid/));
+check("svg rejected", throwsMsg(() => m.decodeImageDataUrl("data:image/svg+xml;base64,PHN2Zy8+"), /PNG, JPG or WEBP/));
+check("oversize rejected", throwsMsg(() => m.decodeImageDataUrl(dataUrl("image/png", Buffer.concat([png, Buffer.alloc(2 * 1024 * 1024)]))), /smaller than 2MB/));
+check("jpeg + webp sniffed", m.sniffImageType(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0])) === "image/jpeg" && m.sniffImageType(Buffer.from("RIFF0000WEBP")) === "image/webp");
+check("website normalised to https", m.normalizeWebsite("balnex.app") === "https://balnex.app/");
+check("http website rejected", throwsMsg(() => m.normalizeWebsite("http://x.com"), /https/));
+check("javascript: rejected", throwsMsg(() => m.normalizeWebsite("javascript:alert(1)"), /valid|https/));
+check("twitter handle + url", m.normalizeTwitter("@balnex") === "https://x.com/balnex" && m.normalizeTwitter("https://twitter.com/balnex/") === "https://x.com/balnex");
+check("bad twitter rejected", throwsMsg(() => m.normalizeTwitter("https://evil.com/balnex"), /X\/Twitter/));
+check("telegram handle + url", m.normalizeTelegram("@balnex_ch") === "https://t.me/balnex_ch" && m.normalizeTelegram("t.me/balnexchat") === "https://t.me/balnexchat");
+check("empty optional links ok", m.normalizeWebsite("") === "" && m.normalizeTwitter(" ") === "" && m.normalizeTelegram("") === "");
+check("description cap", throwsMsg(() => m.validateMetadataFields({ name: "a", symbol: "b", description: "x".repeat(501) }), /at most 500/));
+const f = m.validateMetadataFields({ name: " Bal ", symbol: "BAL", description: "hi", website: "balnex.app", twitter: "@balnex", telegram: "" });
+const j = m.buildMetadataJson(f, "https://gw/ipfs/CID");
+check("json shape (Metaplex standard)", j.name === "Bal" && j.image === "https://gw/ipfs/CID" && j.properties.files[0].uri === j.image && j.extensions.twitter === "https://x.com/balnex" && !("telegram" in j.extensions) && j.external_url === "https://balnex.app/");
+check("json without image has no image keys", !("image" in m.buildMetadataJson(f, "")));
+check("hasOffchainContent", !m.hasOffchainContent({ image: null, description: " ", website: "", twitter: "", telegram: "" }) && m.hasOffchainContent({ image: "x" }));
+
+// ---- serverless handler with mocked Pinata (no network) ----
+const handlerUrl = pathToFileURL(path.resolve("api/metadata.js")).href;
+const { default: handler } = await import(handlerUrl);
+const mkRes = () => { const r = { code: 0, body: null, headers: {}, setHeader(k, v) { r.headers[k] = v; }, status(c) { r.code = c; return r; }, json(b) { r.body = b; return r; } }; return r; };
+const req = (o = {}) => ({ method: "POST", headers: { host: "balnex.test", origin: "https://balnex.test", "x-forwarded-for": "1.1.1.1" }, body: { name: "Bal", symbol: "BAL", description: "d", image: dataUrl("image/png", png), website: "", twitter: "@balnex", telegram: "" }, ...o });
+const realFetch = globalThis.fetch;
+let pins = [];
+globalThis.fetch = async (url, init) => { pins.push({ url, auth: init.headers.Authorization }); return new Response(JSON.stringify({ IpfsHash: `CID${pins.length}` }), { status: 200 }); };
+
+delete process.env.PINATA_JWT;
+let r = mkRes(); await handler({ method: "GET", headers: {} }, r); check("GET reports not configured without key", r.body.configured === false);
+r = mkRes(); await handler(req(), r); check("POST refused (503) without key, nothing pinned", r.code === 503 && pins.length === 0);
+process.env.PINATA_JWT = "TESTJWT";
+r = mkRes(); await handler({ method: "GET", headers: {} }, r); check("GET reports configured; key not leaked", r.body.configured === true && !JSON.stringify(r.body).includes("TESTJWT"));
+r = mkRes(); await handler(req({ headers: { host: "balnex.test", origin: "https://evil.example" } }), r); check("cross-origin refused", r.code === 403 && pins.length === 0);
+r = mkRes(); await handler(req({ headers: { host: "balnex.test" } }), r); check("missing origin refused", r.code === 403);
+r = mkRes(); await handler(req({ headers: { host: "balnex.test", origin: "https://balnex.test", "x-forwarded-for": "2.2.2.2" } }), r);
+check("upload pins image then JSON, returns uri", r.code === 200 && pins.length === 2 && pins[0].url.endsWith("pinFileToIPFS") && pins[1].url.endsWith("pinJSONToIPFS") && r.body.uri.endsWith("/CID2") && r.body.imageUri.endsWith("/CID1"));
+check("key sent only to the provider as Bearer", pins.every((p) => p.auth === "Bearer TESTJWT") && !JSON.stringify(r.body).includes("TESTJWT"));
+pins = [];
+r = mkRes(); await handler(req({ headers: { host: "balnex.test", origin: "https://balnex.test", "x-forwarded-for": "3.3.3.3" }, body: { name: "B", symbol: "B", description: "", image: "data:image/png;base64,AAAA" } }), r);
+check("bad image rejected with 400 before any pin", r.code === 400 && pins.length === 0);
+r = mkRes(); await handler(req({ headers: { host: "balnex.test", origin: "https://balnex.test", "x-forwarded-for": "4.4.4.4" }, body: { name: "B", symbol: "B", website: "http://insecure.com" } }), r);
+check("insecure website rejected", r.code === 400 && pins.length === 0);
+globalThis.fetch = async () => new Response("x", { status: 500 });
+r = mkRes(); await handler(req({ headers: { host: "balnex.test", origin: "https://balnex.test", "x-forwarded-for": "5.5.5.5" } }), r); check("provider failure -> 502 with readable error", r.code === 502 && /HTTP 500/.test(r.body.error));
+globalThis.fetch = realFetch;
+let last; for (let i = 0; i < 8; i++) { last = mkRes(); await handler(req({ headers: { host: "balnex.test", origin: "https://balnex.test", "x-forwarded-for": "9.9.9.9" }, body: { name: "B", symbol: "B", website: "http://x.com" } }), last); }
+check("per-IP rate limit kicks in", last.code === 429);
+console.log(`off-chain metadata + upload route (mocked storage; NOT a live Pinata test): ${pass} passed, ${fail} failed`);
+if (fail) process.exit(1);
