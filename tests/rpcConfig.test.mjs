@@ -1,0 +1,38 @@
+import { loadSrc } from "./load.mjs";
+const { evaluateRpcConfig, checkGenesis, GENESIS } = await loadSrc("lib/rpcConfig.js");
+let pass = 0, fail = 0;
+const check = (n, ok) => (ok ? pass++ : (fail++, console.log("FAIL", n)));
+const PUB = "https://api.devnet.solana.com";
+const ev = (raw, cluster = "devnet", allowPublic = false) => evaluateRpcConfig({ raw, cluster, publicUrl: PUB, allowPublic });
+const SECRET = "https://devnet.helius-rpc.com/?api-key=SUPERSECRET";
+
+let r = ev(SECRET);
+check("valid provider is ready", r.ready && r.state === "ok" && r.endpoint === SECRET);
+check("label hides the key", !r.label.includes("SUPERSECRET") && !r.message.includes("SUPERSECRET") && r.label.includes("helius"));
+r = ev(undefined); check("missing blocks and falls back to public (not silently ready)", !r.ready && r.state === "missing" && r.endpoint === PUB);
+r = ev("   "); check("blank blocks", !r.ready && r.state === "missing");
+r = ev(undefined, "devnet", true); check("explicit allow-public is ready but labelled", r.ready && r.state === "public_allowed");
+r = ev("devnet.helius-rpc.com/?api-key=x"); check("missing scheme is invalid", !r.ready && r.state === "invalid");
+r = ev("http://devnet.helius-rpc.com/?k=1"); check("plain http rejected", !r.ready && r.state === "invalid");
+r = ev("http://localhost:8899"); check("localhost http allowed", r.ready);
+r = ev("  " + SECRET + "\n"); check("whitespace trimmed", r.ready && r.endpoint === SECRET);
+r = ev("https://mainnet.helius-rpc.com/?api-key=x"); check("mainnet endpoint on devnet blocked", !r.ready && r.state === "cluster_mismatch");
+r = ev("https://devnet.helius-rpc.com/?api-key=x", "mainnet"); check("devnet endpoint on mainnet blocked", !r.ready && r.state === "cluster_mismatch");
+r = ev(PUB); check("explicit public URL is ok but labelled public", r.ready && r.label.includes("public"));
+check("messages never contain secrets", ![ev(undefined), ev("nope"), ev("https://mainnet.x.com/?api-key=SUPERSECRET")].some((x) => x.message.includes("SUPERSECRET")));
+
+const conn = (impl) => ({ getGenesisHash: impl });
+let calls = 0;
+const ok = await checkGenesis(conn(async () => (calls++, GENESIS.devnet)), "devnet");
+check("genesis ok on devnet", ok.ok);
+const again = await checkGenesis(conn(async () => (calls++, "other")), "devnet");
+check("genesis check cached (one request per session)", again.ok && calls === 1);
+const fresh = await loadSrc("lib/rpcConfig.js");
+const wrong = await fresh.checkGenesis(conn(async () => fresh.GENESIS.mainnet), "devnet");
+check("mainnet genesis on devnet cluster is flagged", !wrong.ok && wrong.kind === "wrong_network" && wrong.message.includes("mainnet"));
+const fresh2 = await loadSrc("lib/rpcConfig.js");
+let n2 = 0; const down = conn(async () => { n2++; throw new Error("429 rate limited"); });
+const u1 = await fresh2.checkGenesis(down, "devnet"); await fresh2.checkGenesis(down, "devnet");
+check("unreachable is reported, not cached", !u1.ok && u1.kind === "unreachable" && n2 === 2);
+console.log(`rpc config guard (pure logic; not a live RPC test): ${pass} passed, ${fail} failed`);
+if (fail) process.exit(1);

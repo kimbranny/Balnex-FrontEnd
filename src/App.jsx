@@ -25,6 +25,7 @@ import { getActiveLaunch, startLaunch, useActiveLaunch } from "./lib/launch";
 import { createMetadataInstruction } from "./lib/metadata";
 import { MAX_NAME_BYTES, MAX_SYMBOL_BYTES } from "./lib/metadataCodec";
 import Manage from "./pages/Manage";
+import RpcStatusBanner from "./components/RpcStatusBanner";
 import Trending from "./pages/Trending";
 
 const MAX_U64 = 18446744073709551615n;
@@ -573,6 +574,8 @@ export default function App() {
           </nav>
         </>
       )}
+
+      <RpcStatusBanner />
 
       <main className="main">
         {/* CREATE TOKEN */}

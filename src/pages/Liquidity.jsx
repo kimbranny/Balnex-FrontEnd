@@ -3,7 +3,7 @@ import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { useConnectSheet } from "../components/WalletSheet";
 import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { useToast } from "../components/Toast";
-import { CLUSTER, ENDPOINT, WSOL_MINT } from "../config";
+import { CLUSTER, ENDPOINT, RPC_CONFIG, WSOL_MINT } from "../config";
 import Diagnostics from "../components/Diagnostics";
 import LaunchCard from "../components/LaunchCard";
 import PoolPanel from "../components/PoolPanel";
@@ -11,6 +11,7 @@ import { markLiquidityCreated, markLiquidityRemoved, useActiveLaunch } from "../
 import RemoveLiquidity from "../components/RemoveLiquidity";
 import { deletePoolRecord, loadPoolRecords, savePoolRecord, verifyPool } from "../lib/pools";
 import { loadRaydium, prepareCreatePool, readMint } from "../lib/raydium";
+import { checkGenesis } from "../lib/rpcConfig";
 import { classifyRpcError, describeEndpoint, rpcStats, startRpcTrace } from "../lib/rpc";
 import {
   StageError,
@@ -384,6 +385,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     setBusy(true);
     setStage("Rebuilding from fresh on-chain data…");
     try {
+      if (!(await rpcReadyForPool())) return;
       setPlan(await buildCreatePlanTraced(legacy));
     } catch (err) {
       fail(err);
@@ -392,6 +394,21 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       setBusy(false);
       setStage("");
     }
+  }
+
+  // Pool preparation needs a real, correctly-configured RPC. Blocks (with a clear message) when the
+  // endpoint is missing/invalid/wrong-network instead of silently using the public RPC.
+  async function rpcReadyForPool() {
+    if (!RPC_CONFIG.ready) {
+      setError(RPC_CONFIG.message);
+      return false;
+    }
+    const probe = await checkGenesis(connection, CLUSTER);
+    if (!probe.ok && probe.kind === "wrong_network") {
+      setError(probe.message);
+      return false;
+    }
+    return true; // an unreachable/rate-limited RPC is reported by the build step itself, with counts
   }
 
   async function handleReviewPool() {
@@ -413,6 +430,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     setBusy(true);
     setStage("Checking your token and simulating the pool…");
     try {
+      if (!(await rpcReadyForPool())) return;
       const next = await buildCreatePlanTraced();
       setPlan(next);
     } catch (err) {

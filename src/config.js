@@ -4,13 +4,23 @@
 //   VITE_SOLANA_CLUSTER=devnet | mainnet
 //   VITE_SOLANA_RPC=https://your-rpc-endpoint
 import { clusterApiUrl } from "@solana/web3.js";
+import { evaluateRpcConfig } from "./lib/rpcConfig";
 
 export const CLUSTER =
   import.meta.env.VITE_SOLANA_CLUSTER === "mainnet" ? "mainnet" : "devnet";
 
-export const ENDPOINT =
-  import.meta.env.VITE_SOLANA_RPC ||
-  clusterApiUrl(CLUSTER === "mainnet" ? "mainnet-beta" : "devnet");
+// The RPC endpoint is validated (see lib/rpcConfig.js). If VITE_SOLANA_RPC is missing, invalid or
+// points at the wrong network, the app still renders (using the public endpoint for light reads)
+// but RPC_CONFIG.ready is false: the UI shows a configuration error and pool creation is paused,
+// instead of silently relying on a rate-limited public RPC. Set VITE_ALLOW_PUBLIC_RPC=true only
+// for deliberate local development.
+export const RPC_CONFIG = evaluateRpcConfig({
+  raw: import.meta.env.VITE_SOLANA_RPC,
+  cluster: CLUSTER,
+  publicUrl: clusterApiUrl(CLUSTER === "mainnet" ? "mainnet-beta" : "devnet"),
+  allowPublic: import.meta.env.VITE_ALLOW_PUBLIC_RPC === "true",
+});
+export const ENDPOINT = RPC_CONFIG.endpoint;
 
 export const EXPLORER_SUFFIX = CLUSTER === "devnet" ? "?cluster=devnet" : "";
 
