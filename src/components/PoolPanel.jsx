@@ -7,7 +7,7 @@ import { currentPrices, fmtAmount, gmgnUrl, initialPrices, lpShare, positionPnl,
 import { useMetric } from "../lib/useMetric";
 import { explorerAddress, explorerTx, fromRawUnits, shorten } from "../lib/utils";
 import { useToast } from "./Toast";
-import { PoolActivity, PoolReserves, TokenStats } from "./Analytics";
+import { PoolActivity, TokenStats } from "./Analytics";
 
 const NETWORK = CLUSTER === "devnet" ? "Devnet" : "Mainnet";
 const clock = (ms) => (ms ? new Date(ms).toLocaleTimeString() : "never");
@@ -125,6 +125,26 @@ function Metric({ label, value, sub, tone }) {
   );
 }
 
+// Decimals + total supply. Mounted only while "Pool details" is open, so it costs no RPC call
+// until the user asks to see it.
+function TokenFacts({ mint, symbol }) {
+  const { connection } = useConnection();
+  const m = useMetric(`supply:${mint}`, async () => {
+    const s = await connection.getTokenSupply(new PublicKey(mint), "confirmed");
+    return { decimals: s.value.decimals, supplyRaw: BigInt(s.value.amount) };
+  });
+  const text = (v) => (m.data ? v : m.loading ? "Loading…" : "Unavailable");
+  return (
+    <>
+      <div><dt>Token decimals</dt><dd>{text(m.data?.decimals)}</dd></div>
+      <div>
+        <dt>Total supply</dt>
+        <dd>{text(m.data && `${fromRawUnits(m.data.supplyRaw, m.data.decimals)} ${symbol || ""}`)}</dd>
+      </div>
+    </>
+  );
+}
+
 function FullValue({ label, value, href }) {
   return (
     <>
@@ -135,13 +155,10 @@ function FullValue({ label, value, href }) {
 }
 
 function VerifiedPool({ record, verified, label, onRemove, onRefresh }) {
-  const { connection } = useConnection();
   const [refreshing, setRefreshing] = useState(false);
   const [now, setNow] = useState(Date.now());
-  const facts = useMetric(`supply:${record.mint}`, async () => {
-    const s = await connection.getTokenSupply(new PublicKey(record.mint), "confirmed");
-    return { decimals: s.value.decimals, supplyRaw: BigInt(s.value.amount) };
-  });
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [analyticsOpen, setAnalyticsOpen] = useState(false);
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
@@ -163,7 +180,6 @@ function VerifiedPool({ record, verified, label, onRemove, onRefresh }) {
     setRefreshing(true);
     try {
       await onRefresh(); // read-only re-verification; never signs or sends anything
-      facts.refresh();
     } finally {
       setRefreshing(false);
     }
@@ -251,7 +267,7 @@ function VerifiedPool({ record, verified, label, onRemove, onRefresh }) {
       </button>
       {!hasLp && <small className="helper">This wallet holds no LP tokens for this pool, so there's nothing to withdraw.</small>}
 
-      <details className="pool-details">
+      <details className="pool-details" onToggle={(e) => e.currentTarget.open && setDetailsOpen(true)}>
         <summary>Pool details</summary>
         <div className="pool-details-body">
           <FullValue label="Pool address" value={record.poolId} href={explorerAddress(record.poolId)} />
@@ -265,11 +281,9 @@ function VerifiedPool({ record, verified, label, onRemove, onRefresh }) {
             <div><dt>Network</dt><dd>{NETWORK}</dd></div>
             <div><dt>Pool type</dt><dd>Raydium CPMM</dd></div>
             <div><dt>Pool status</dt><dd>{status.label}</dd></div>
-            <div><dt>Token decimals</dt><dd>{facts.data ? facts.data.decimals : facts.loading ? "Loading…" : "Unavailable"}</dd></div>
-            <div>
-              <dt>Total supply</dt>
-              <dd>{facts.data ? `${fromRawUnits(facts.data.supplyRaw, facts.data.decimals)} ${record.symbol || ""}` : facts.loading ? "Loading…" : "Unavailable"}</dd>
-            </div>
+            {detailsOpen ? (
+              <TokenFacts mint={record.mint} symbol={record.symbol} />
+            ) : null}
             <div><dt>Recorded by BALNEX</dt><dd>{record.createdAt ? new Date(record.createdAt).toLocaleString() : "Unavailable"}</dd></div>
             <div><dt>Initial token liquidity</dt><dd>{record.tokenDeposited}</dd></div>
             <div><dt>Initial SOL liquidity</dt><dd>{fmtAmount(initial.sol)} SOL</dd></div>
@@ -301,9 +315,19 @@ function VerifiedPool({ record, verified, label, onRemove, onRefresh }) {
         </div>
       </details>
 
-      <PoolReserves record={record} symbol={verified.tokenSymbol} />
-      <PoolActivity record={record} symbol={verified.tokenSymbol} />
-      <TokenStats mint={record.mint} symbol={verified.tokenSymbol} />
+      {/* Heavy on-chain analytics (history pages, holder scan) load only when opened, so merely
+          viewing the page never fires them: they are the largest source of RPC traffic. */}
+      <details className="pool-details" onToggle={(e) => e.currentTarget.open && setAnalyticsOpen(true)}>
+        <summary>Liquidity history &amp; holders (loads on demand)</summary>
+        <div className="pool-details-body">
+          {analyticsOpen ? (
+            <>
+              <PoolActivity record={record} symbol={verified.tokenSymbol} />
+              <TokenStats mint={record.mint} symbol={verified.tokenSymbol} />
+            </>
+          ) : null}
+        </div>
+      </details>
     </div>
   );
 }

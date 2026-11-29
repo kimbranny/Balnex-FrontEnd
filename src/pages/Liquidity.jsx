@@ -3,7 +3,7 @@ import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { useConnectSheet } from "../components/WalletSheet";
 import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { useToast } from "../components/Toast";
-import { CLUSTER, WSOL_MINT } from "../config";
+import { CLUSTER, ENDPOINT, WSOL_MINT } from "../config";
 import Diagnostics from "../components/Diagnostics";
 import LaunchCard from "../components/LaunchCard";
 import PoolPanel from "../components/PoolPanel";
@@ -11,6 +11,7 @@ import { markLiquidityCreated, markLiquidityRemoved, useActiveLaunch } from "../
 import RemoveLiquidity from "../components/RemoveLiquidity";
 import { deletePoolRecord, loadPoolRecords, savePoolRecord, verifyPool } from "../lib/pools";
 import { loadRaydium, prepareCreatePool, readMint } from "../lib/raydium";
+import { classifyRpcError, rpcStats } from "../lib/rpc";
 import {
   StageError,
   inspectTransaction,
@@ -21,6 +22,11 @@ import {
 } from "../lib/txRunner";
 import { fromRawUnits, shorten, toRawUnits } from "../lib/utils";
 
+const SELF_TEST_CASES = [
+  { id: "legacy-confirmed", label: "Legacy message, confirmed blockhash", version: "legacy", commitment: "confirmed" },
+  { id: "v0-confirmed", label: "V0 message, confirmed blockhash", version: "v0", commitment: "confirmed" },
+  { id: "v0-finalized", label: "V0 message, finalized blockhash", version: "v0", commitment: "finalized" },
+];
 const PLAN_MAX_AGE_MS = 40000;
 const BUFFER_LAMPORTS = 5000000n; // keep 0.005 SOL spare for fees
 
@@ -65,6 +71,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   const [verifiedMap, setVerifiedMap] = useState({});
   const [managing, setManaging] = useState("");
   const [showCreate, setShowCreate] = useState(false);
+  const [selfTestCase, setSelfTestCase] = useState("v0-confirmed");
   const verifyRun = useRef(0);
   const launch = useActiveLaunch(owner);
 
@@ -187,34 +194,59 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     notify("Transaction did not complete. See details below.", "error");
   }
 
-  // Signs (never sends) a harmless self-transfer to show whether this wallet can sign at all.
+  // Diagnostics. Neither test sends anything, creates a pool or moves funds.
+  // 1) RPC test: NO wallet prompt. One blockhash request through the shared rate-limited client.
+  async function handleRpcTest() {
+    const started = Date.now();
+    let result;
+    try {
+      const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+      result = { ok: true, ms: Date.now() - started, blockhash, lastValidBlockHeight, kind: "ok" };
+    } catch (err) {
+      result = { ok: false, ms: Date.now() - started, kind: classifyRpcError(err), message: err?.message || String(err) };
+    }
+    result.rpcStats = { ...rpcStats };
+    result.endpointHost = (() => { try { return new URL(ENDPOINT).host; } catch { return "unknown"; } })();
+    setDiag((prev) => ({ ...(prev || {}), rpcTest: result }));
+    notify(
+      result.ok
+        ? "RPC reachable: blockhash retrieved. No wallet prompt was opened."
+        : result.kind === "rate_limit"
+          ? "RPC rate limit (HTTP 429): this is the RPC endpoint, not Phantom."
+          : "RPC request failed: this is the RPC endpoint, not Phantom.",
+      result.ok ? "success" : "error"
+    );
+  }
+
+  // 2) Wallet test: ONE user-initiated Phantom prompt for the selected case. Signs a 1-lamport
+  // self-transfer and never sends it. The blockhash is fetched once; an RPC failure is reported as
+  // an RPC failure and never reaches the wallet.
   async function handleWalletSelfTest() {
     if (!publicKey || !signTransaction) return;
-    const results = [];
-    // Each case signs a harmless 1-lamport self-transfer and NEVER sends it. Cases differ only by
-    // message version and blockhash commitment, to isolate what Phantom rejects.
-    const cases = [
-      { name: "legacy message, confirmed blockhash", version: "legacy", commitment: "confirmed" },
-      { name: "V0 message, confirmed blockhash", version: "v0", commitment: "confirmed" },
-      { name: "V0 message, finalized blockhash", version: "v0", commitment: "finalized" },
-    ];
-    for (const c of cases) {
-      try {
-        const { blockhash } = await connection.getLatestBlockhash(c.commitment);
-        const message = new TransactionMessage({
-          payerKey: publicKey,
-          recentBlockhash: blockhash,
-          instructions: [SystemProgram.transfer({ fromPubkey: publicKey, toPubkey: publicKey, lamports: 1 })],
-        });
-        await signTransaction(new VersionedTransaction(c.version === "v0" ? message.compileToV0Message() : message.compileToLegacyMessage()));
-        results.push(`${c.name}: signed OK`);
-      } catch (err) {
-        results.push(`${c.name}: FAILED (${err?.error?.code ?? err?.code ?? "?"} ${err?.error?.message || err?.message})`);
-        if (/reject|denied|cancel/i.test(String(err?.message))) break; // user declined; stop asking
-      }
+    const c = SELF_TEST_CASES.find((x) => x.id === selfTestCase) || SELF_TEST_CASES[0];
+    let blockhash;
+    try {
+      ({ blockhash } = await connection.getLatestBlockhash(c.commitment));
+    } catch (err) {
+      const kind = classifyRpcError(err);
+      setDiag((prev) => ({ ...(prev || {}), walletSelfTest: [`${c.label}: NOT TESTED (RPC ${kind === "rate_limit" ? "rate limit, HTTP 429" : "request failed"}; the wallet was not opened)`] }));
+      notify("RPC problem before signing: the wallet was not opened.", "error");
+      return;
     }
-    setDiag((prev) => ({ ...(prev || {}), walletSelfTest: results }));
-    notify(results.join(" · "), results.some((r) => r.includes("FAILED")) ? "error" : "success");
+    let line;
+    try {
+      const message = new TransactionMessage({
+        payerKey: publicKey,
+        recentBlockhash: blockhash,
+        instructions: [SystemProgram.transfer({ fromPubkey: publicKey, toPubkey: publicKey, lamports: 1 })],
+      });
+      await signTransaction(new VersionedTransaction(c.version === "v0" ? message.compileToV0Message() : message.compileToLegacyMessage()));
+      line = `${c.label}: Phantom signed OK (not sent)`;
+    } catch (err) {
+      line = `${c.label}: PHANTOM FAILED (${err?.error?.code ?? err?.code ?? "?"} ${err?.error?.message || err?.message})`;
+    }
+    setDiag((prev) => ({ ...(prev || {}), walletSelfTest: [...(prev?.walletSelfTest || []), line] }));
+    notify(line, line.includes("FAILED") ? "error" : "success");
   }
 
   // Step 1: read the mint, build the exact transaction, simulate it and show the full cost.
@@ -505,9 +537,25 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
             )}
             <Diagnostics data={diag} />
             {errInfo?.title === "Wallet signing failed" && (
-              <button type="button" className="text-button" onClick={handleWalletSelfTest}>
-                Test wallet signing: legacy vs V0 vs finalized blockhash (nothing is sent; up to 3 Phantom prompts)
-              </button>
+              <div className="metric-box">
+                <strong>Diagnostics (nothing is sent)</strong>
+                <button type="button" className="text-button" onClick={handleRpcTest}>
+                  1. Test RPC / blockhash (no wallet prompt)
+                </button>
+                <label className="helper" htmlFor="selftest-case">
+                  2. Test Phantom signing: opens ONE wallet prompt for the case you choose
+                </label>
+                <select id="selftest-case" value={selfTestCase} onChange={(e) => setSelfTestCase(e.target.value)}>
+                  {SELF_TEST_CASES.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+                <button type="button" className="text-button" onClick={handleWalletSelfTest}>
+                  Sign selected test (one Phantom prompt, not sent)
+                </button>
+              </div>
             )}
           </div>
         </div>

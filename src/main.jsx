@@ -10,11 +10,16 @@ import {
 import './index.css'
 import { ENDPOINT } from './config'
 import { friendlyWalletError } from './lib/utils'
+import { createRpcFetch } from './lib/rpc'
 import { ToastProvider, useToast } from './components/Toast'
 import { WalletSheetProvider } from './components/WalletSheet'
 
 // Set Buffer before loading App.jsx and the Solana wallet/SPL Token imports.
 globalThis.Buffer = Buffer
+
+// One shared request controller for the app's single Connection (see lib/rpc.js).
+// web3.js's own 429 retry is disabled so retries aren't multiplied.
+const RPC_CONFIG = { commitment: 'confirmed', fetch: createRpcFetch(), disableRetryOnRateLimit: true }
 
 function Providers({ wallets, children }) {
   const notify = useToast()
@@ -29,7 +34,7 @@ function Providers({ wallets, children }) {
   )
 
   return (
-    <ConnectionProvider endpoint={ENDPOINT}>
+    <ConnectionProvider endpoint={ENDPOINT} config={RPC_CONFIG}>
       <WalletProvider wallets={wallets} autoConnect onError={onError}>
         <WalletSheetProvider>{children}</WalletSheetProvider>
       </WalletProvider>
