@@ -18,6 +18,7 @@ import { classifyRpcError, describeEndpoint, rpcStats, startRpcTrace } from "../
 import {
   StageError,
   inspectTransaction,
+  messageOf,
   signSendConfirm,
   simulateWithCost,
   toFailure,
@@ -30,7 +31,9 @@ const SELF_TEST_CASES = [
   { id: "v0-confirmed", label: "V0 message, confirmed blockhash", version: "v0", commitment: "confirmed" },
   { id: "v0-finalized", label: "V0 message, finalized blockhash", version: "v0", commitment: "finalized" },
 ];
-const PLAN_MAX_AGE_MS = 40000;
+// A Solana blockhash only lives ~60-90s and the SDK's one may already be several seconds old when the
+// plan is built, so a plan is reused for at most this long (and is also re-checked against the chain).
+const PLAN_MAX_AGE_MS = 15000;
 const BUFFER_LAMPORTS = 5000000n; // keep 0.005 SOL spare for fees
 
 const sol = (lamports) =>
@@ -456,7 +459,9 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
 
     try {
       let active = plan;
-      if (Date.now() - plan.builtAt > PLAN_MAX_AGE_MS) {
+      const bh = plan.prepared?.built?.transaction ? messageOf(plan.prepared.built.transaction).recentBlockhash : null;
+      const bhValid = bh ? await connection.isBlockhashValid(bh, { commitment: "confirmed" }).then((r) => r.value).catch(() => null) : null;
+      if (Date.now() - plan.builtAt > PLAN_MAX_AGE_MS || bhValid === false) {
         setStage("Refreshing the transaction…");
         active = await buildCreatePlan(plan.legacy);
         if (active.cost.total > plan.cost.total * 1.02 + 10000) {
