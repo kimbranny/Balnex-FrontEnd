@@ -26,6 +26,9 @@ import { createMetadataInstruction } from "./lib/metadata";
 import { MAX_NAME_BYTES, MAX_SYMBOL_BYTES } from "./lib/metadataCodec";
 import Manage from "./pages/Manage";
 import Trending from "./pages/Trending";
+import EcosystemTools from "./pages/EcosystemTools";
+import ToolsMenuGroup from "./components/tools/ToolsMenuGroup";
+import { useHashRoute } from "./lib/useHashRoute";
 
 const MAX_U64 = 18446744073709551615n;
 
@@ -34,6 +37,7 @@ const NAVIGATION = [
   { id: "tokens", label: "My Tokens", icon: "◉" },
   { id: "liquidity", label: "Liquidity", icon: "◈" },
   { id: "trending", label: "Trending", icon: "↗" },
+  { id: "tools", label: "Tools", icon: "✦" },
   { id: "help", label: "Help", icon: "?" },
 ];
 
@@ -104,7 +108,10 @@ export default function App() {
     prevLaunch.current = launch;
   }, [launch]);
 
-  const [page, setPage] = useState("create");
+  // The current page lives in the URL hash (#/create, #/tools/swap, ...) so refresh,
+  // back/forward and deep links work. See src/lib/router.js.
+  const { route, navigate: goTo } = useHashRoute();
+  const page = route.page;
   const [menuOpen, setMenuOpen] = useState(false);
   const [liquidityMint, setLiquidityMint] = useState("");
 
@@ -143,8 +150,8 @@ export default function App() {
     };
   }, [menuOpen]);
 
-  function navigate(destination) {
-    setPage(destination);
+  function navigate(destination, tool = null) {
+    goTo(destination, tool);
     setMenuOpen(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -569,6 +576,7 @@ export default function App() {
                 <span className="nav-arrow">›</span>
               </button>
             ))}
+            <ToolsMenuGroup route={route} onNavigate={navigate} />
             <div className="menu-footer">BALNEX · SOLANA · {CLUSTER.toUpperCase()}</div>
           </nav>
         </>
@@ -1002,6 +1010,8 @@ export default function App() {
 
         {page === "trending" && <Trending onCreateSimilar={createSimilar} />}
 
+        {page === "tools" && <EcosystemTools tool={route.tool} />}
+
         {page === "help" && (
           <section className="panel">
             <span className="eyebrow">GETTING STARTED</span>
@@ -1058,6 +1068,7 @@ export default function App() {
           <button type="button" onClick={() => navigate("create")}>Create</button>
           <button type="button" onClick={() => navigate("tokens")}>My Tokens</button>
           <button type="button" onClick={() => navigate("liquidity")}>Liquidity</button>
+          <button type="button" onClick={() => navigate("tools")}>Tools</button>
           <button type="button" onClick={() => navigate("help")}>Help</button>
         </div>
         <small>© 2026 BALNEX. All rights reserved.</small>

@@ -1,0 +1,130 @@
+/* =================================
+   ECOSYSTEM TOOLS
+   Uses only the existing BALNEX design tokens from index.css (--surface, --surface-light,
+   --border, --accent, --muted, ...). Adds new class names only; no existing rule is changed.
+================================= */
+
+.tool-page .tool-summary {
+  margin-top: -6px;
+}
+
+.tool-back {
+  align-self: flex-start;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.tool-badge {
+  align-self: flex-start;
+  display: inline-flex;
+  padding: 3px 10px;
+  border: 1px solid rgba(255, 190, 80, 0.5);
+  border-radius: 999px;
+  background: rgba(255, 190, 80, 0.08);
+  color: #ffc76b;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+}
+
+.tool-notice-mainnet {
+  background: rgba(255, 190, 80, 0.08);
+  border-color: rgba(255, 190, 80, 0.5);
+}
+
+.tool-list {
+  margin: -6px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+/* Dashboard */
+
+.tools-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+.tool-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-height: 44px;
+  padding: 16px;
+  background: var(--surface-light);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.15s ease, transform 0.1s ease;
+}
+
+.tool-card:hover {
+  border-color: var(--accent);
+  text-decoration: none;
+}
+
+.tool-card:active {
+  transform: scale(0.99);
+}
+
+.tool-card-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tool-card-body strong {
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.tool-card-summary {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.tool-quick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding-top: 4px;
+  color: var(--subtle);
+  font-size: 13px;
+}
+
+.tool-quick a {
+  font-weight: 700;
+}
+
+/* Hamburger menu group */
+
+.nav-item.nav-sub {
+  min-height: 44px;
+  font-size: 14px;
+}
+
+.nav-soon {
+  margin-left: auto;
+  color: var(--subtle);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+@media (min-width: 640px) {
+  .tools-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
