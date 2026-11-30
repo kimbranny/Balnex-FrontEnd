@@ -12,6 +12,7 @@ import AddLiquidity from "../components/AddLiquidity";
 import { createPoolPreview, fmtAmount } from "../lib/poolMetrics";
 import RemoveLiquidity from "../components/RemoveLiquidity";
 import { deletePoolRecord, loadPoolRecords, savePoolRecord, verifyPool } from "../lib/pools";
+import { finalizeLegacyTransaction } from "../lib/txPrepare";
 import { loadRaydium, prepareCreatePool, readMint } from "../lib/raydium";
 import { checkGenesis } from "../lib/rpcConfig";
 import { classifyRpcError, describeEndpoint, rpcStats, startRpcTrace } from "../lib/rpc";
@@ -352,6 +353,13 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
         poolId: prepared.poolId,
         extra: { poolId: prepared.poolId },
       });
+    }
+
+    // A legacy build from the SDK carries no blockhash/fee payer yet; set them from the configured RPC.
+    try {
+      await finalizeLegacyTransaction(connection, tx, publicKey);
+    } catch (err) {
+      throw new StageError("prepare", `Couldn't get a recent blockhash for the transaction (${err?.message || err}). Nothing was sent.`, { submitted: false, cause: err });
     }
 
     const inspection = await inspectTransaction(connection, tx, publicKey, prepared.programId);
