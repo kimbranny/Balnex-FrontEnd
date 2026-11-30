@@ -46,6 +46,12 @@ const BASE_PROGRAMS = new Set([
 // A Solana blockhash only lives ~60-90s and the SDK's one may already be several seconds old when the
 // plan is built, so a plan is reused for at most this long (and is also re-checked against the chain).
 const PLAN_MAX_AGE_MS = 15000;
+// Pool transactions are built as LEGACY messages (no address lookup table) by default. Evidence so
+// far: Phantom signs plain legacy and V0 transfers on this deployment, but rejects the Raydium V0 +
+// lookup-table pool transaction with -32603 after reporting "Couldn't fetch network fee". Whether the
+// lookup table is the cause is UNVERIFIED; legacy is simply the format with fewer moving parts, it
+// fits comfortably (about 0.9 KB of 1232), and V0 stays available as an explicit user-chosen retry.
+const DEFAULT_LEGACY = true;
 const BUFFER_LAMPORTS = 5000000n; // keep 0.005 SOL spare for fees
 
 const sol = (lamports) =>
@@ -424,7 +430,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
 
   // User-requested retry: rebuilds the pool transaction from fresh chain state and a fresh
   // blockhash and returns to the cost review. Nothing is signed until the user confirms again.
-  async function handleRetryBuild({ legacy = false, method = "sign" } = {}) {
+  async function handleRetryBuild({ legacy = DEFAULT_LEGACY, method = "sign" } = {}) {
     if (busy || preparing.current || cooldownSec > 0) return;
     clearFailure();
     setPlan(null);
@@ -480,7 +486,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     setStage("Checking your token and simulating the pool…");
     try {
       if (!(await rpcReadyForPool())) return;
-      const next = await buildCreatePlanTraced();
+      const next = await buildCreatePlanTraced(DEFAULT_LEGACY);
       setPlan(next);
     } catch (err) {
       fail(err);
@@ -647,9 +653,15 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                     <button type="button" className="secondary-button compact" disabled={busy || cooldownSec > 0} onClick={() => handleRetryBuild({ method: "signAndSend" })}>
                       Rebuild, then use Phantom sign-and-send
                     </button>
-                    <button type="button" className="secondary-button compact" disabled={busy || cooldownSec > 0} onClick={() => handleRetryBuild({ legacy: true })}>
-                      Rebuild without lookup tables
-                    </button>
+                    {diag?.transactionFormat?.startsWith("legacy") ? (
+                      <button type="button" className="secondary-button compact" disabled={busy || cooldownSec > 0} onClick={() => handleRetryBuild({ legacy: false })}>
+                        Rebuild with lookup table (V0)
+                      </button>
+                    ) : (
+                      <button type="button" className="secondary-button compact" disabled={busy || cooldownSec > 0} onClick={() => handleRetryBuild({ legacy: true })}>
+                        Rebuild without lookup tables
+                      </button>
+                    )}
                   </>
                 )}
               </div>
