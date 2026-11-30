@@ -377,12 +377,21 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       if (err instanceof StageError) err.details = { ...err.details, inspection };
       throw err;
     }
+    // Ask the configured RPC to price THIS message. messageOf() matters: a legacy Transaction has no
+    // `.message`, so reading it directly silently fell back to the default. A null value means the node
+    // doesn't know the message's blockhash (the same condition Phantom reports as "couldn't fetch fee").
     let networkFee = 5000;
+    let feeLookup = "unavailable";
     try {
-      const fee = await connection.getFeeForMessage(tx.message, "confirmed");
-      if (typeof fee?.value === "number") networkFee = fee.value;
-    } catch {
-      // keep the default estimate
+      const fee = await connection.getFeeForMessage(messageOf(tx), "confirmed");
+      if (typeof fee?.value === "number") {
+        networkFee = fee.value;
+        feeLookup = "rpc";
+      } else {
+        feeLookup = "rpc-returned-null";
+      }
+    } catch (err) {
+      feeLookup = `error: ${err?.message || err}`;
     }
 
     const deposit = Number(solRaw);
@@ -400,7 +409,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       mintInfo,
       tokenRaw,
       solRaw,
-      cost: { deposit, poolFee, rent, networkFee, total, balance },
+      cost: { deposit, poolFee, rent, networkFee, total, balance, feeLookup },
       simLogs: sim.logs,
     };
   }
@@ -896,6 +905,24 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                     <dt>Your balance</dt>
                     <dd>{sol(plan.cost.balance)} SOL</dd>
                   </dl>
+                  <dl className="cost-list">
+                    <dt>Network</dt>
+                    <dd>Solana {CLUSTER === "devnet" ? "Devnet" : "Mainnet"} (RPC verified)</dd>
+                    <dt>Token mint</dt>
+                    <dd>{plan.mintInfo.mint}</dd>
+                    <dt>Pool address</dt>
+                    <dd>{plan.prepared.poolId}</dd>
+                    <dt>LP token mint (what you receive)</dt>
+                    <dd>{plan.prepared.lpMint}</dd>
+                    <dt>Transaction format</dt>
+                    <dd>{plan.legacy ? "legacy (no lookup table)" : "v0 + lookup table"}</dd>
+                  </dl>
+                  {plan.cost.feeLookup !== "rpc" && (
+                    <p className="helper">
+                      The RPC could not price this transaction's network fee ({plan.cost.feeLookup}); a default estimate is
+                      shown. Phantom reports the same problem when it can't fetch a fee.
+                    </p>
+                  )}
                   <p className="helper">
                     Tokens deposited: {fromRawUnits(plan.tokenRaw, plan.mintInfo.decimals)} (token has{" "}
                     {plan.mintInfo.decimals} decimals). The simulation succeeded, so nothing has been sent yet.
