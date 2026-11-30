@@ -1,4 +1,5 @@
 import { CLUSTER } from "../config";
+import { canForgetRecord, isRecoveryRecord } from "../lib/poolRecovery";
 import { explorerAddress, explorerTx, fromRawUnits, shorten } from "../lib/utils";
 import { useToast } from "./Toast";
 import { PoolActivity, PoolReserves, TokenStats } from "./Analytics";
@@ -29,7 +30,7 @@ function CopyRow({ label, value, href }) {
 
 // Verified pool details. Everything shown here comes from the chain check in lib/pools,
 // except the initial deposit amounts, which come from the confirmed creation record.
-export default function PoolPanel({ record, verified, onRemove, onForget }) {
+export default function PoolPanel({ record, verified, onRemove, onForget, onRecheck }) {
   const label = record.symbol ? `$${record.symbol}` : shorten(record.mint, 4, 4);
 
   if (verified?.status === "emptied" || (verified?.status === "verified" && record.removedAt && verified.lpRaw === 0n)) {
@@ -53,17 +54,31 @@ export default function PoolPanel({ record, verified, onRemove, onForget }) {
   }
 
   if (verified?.status && verified.status !== "verified") {
+    const recovering = isRecoveryRecord(record);
     return (
       <div className="pool-panel pool-unavailable">
         <div className="pool-head">
           <strong>{label} / SOL</strong>
-          <span className="badge badge-warn">Not verified</span>
+          <span className="badge badge-warn">{recovering ? "Submitted, not verified" : "Not verified"}</span>
         </div>
         <p className="helper">{verified.message}</p>
+        {recovering && (
+          <>
+            <CopyRow label="Pool address" value={record.poolId} href={explorerAddress(record.poolId)} />
+            {record.signature && <CopyRow label="Creation tx" value={record.signature} href={explorerTx(record.signature)} />}
+          </>
+        )}
         <p className="helper">Management is locked for this pool until the chain confirms it.</p>
-        <button type="button" className="text-button" onClick={onForget}>
-          Remove from this list
-        </button>
+        {recovering && onRecheck && (
+          <button type="button" className="text-button" onClick={onRecheck}>
+            Recheck on-chain
+          </button>
+        )}
+        {canForgetRecord(record, verified.status) && (
+          <button type="button" className="text-button" onClick={onForget}>
+            Remove from this list
+          </button>
+        )}
       </div>
     );
   }

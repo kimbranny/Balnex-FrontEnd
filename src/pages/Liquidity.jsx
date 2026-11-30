@@ -9,7 +9,9 @@ import LaunchCard from "../components/LaunchCard";
 import PoolPanel from "../components/PoolPanel";
 import { markLiquidityCreated, markLiquidityRemoved, useActiveLaunch } from "../lib/launch";
 import RemoveLiquidity from "../components/RemoveLiquidity";
-import { deletePoolRecord, loadPoolRecords, savePoolRecord, verifyPool } from "../lib/pools";
+import { deletePoolRecord, loadPoolRecords, markPoolRecord, savePoolRecord, verifyPool } from "../lib/pools";
+import { assertExpectedNetwork, clusterLabel } from "../lib/network";
+import { buildSubmittedRecord, isRecoveryRecord, mayRebuildAfter } from "../lib/poolRecovery";
 import { loadRaydium, prepareCreatePool, readMint } from "../lib/raydium";
 import {
   StageError,
@@ -147,6 +149,19 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     };
   }, [owner, records, verifyOne]);
 
+  // Once the chain confirms a pool that was saved at submission time, it becomes a normal record.
+  useEffect(() => {
+    let changed = false;
+    for (const rec of records) {
+      const status = verifiedMap[rec.poolId]?.status;
+      if (isRecoveryRecord(rec) && (status === "verified" || status === "emptied")) {
+        markPoolRecord(rec.poolId, rec.owner, { recovery: undefined, blockhash: undefined });
+        changed = true;
+      }
+    }
+    if (changed) setRecordsVersion((v) => v + 1);
+  }, [records, verifiedMap]);
+
   async function refreshPool(record) {
     const result = await verifyOne(record);
     setVerifiedMap((prev) => ({ ...prev, [record.poolId]: result }));
@@ -212,6 +227,24 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
 
   // Step 1: read the mint, build the exact transaction, simulate it and show the full cost.
   async function buildCreatePlan(legacy = false) {
+    // Never build against an RPC endpoint that is on a different cluster than configured.
+    await assertExpectedNetwork(connection);
+
+    // A pool transaction submitted earlier for this token may still land (or already have).
+    // Only a definitely-dead attempt (failed / expired) allows building another one.
+    const earlier = loadPoolRecords().find((r) => r.owner === owner && r.mint === selected.mint && isRecoveryRecord(r));
+    if (earlier) {
+      const earlierResult = await verifyOne(earlier);
+      setVerifiedMap((prev) => ({ ...prev, [earlier.poolId]: earlierResult }));
+      if (!mayRebuildAfter(earlierResult.status)) {
+        throw new StageError(
+          "prepare",
+          "An earlier pool transaction for this token may still land, or may already have. Recheck it in your pool list instead of creating another.",
+          { submitted: false }
+        );
+      }
+    }
+
     const mintInfo = await readMint(connection, selected.mint);
     const tokenRaw = toRawUnits(tokenAmount, mintInfo.decimals);
     const solRaw = toRawUnits(solAmount, 9);
@@ -342,6 +375,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     if (!plan) return;
     clearFailure();
     setBusy(true);
+    let submittedSaved = false;
 
     try {
       let active = plan;
@@ -362,9 +396,11 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
         throw new StageError("prepare", `You need about ${sol(short)} more SOL to cover this pool.`, { submitted: false });
       }
 
+      await assertExpectedNetwork(connection);
+
       const labels = {
         signing: "Waiting for your wallet to sign…",
-        submitting: "Sending to Solana Devnet…",
+        submitting: `Sending to ${clusterLabel()}…`,
         confirming: "Waiting for confirmation…",
       };
       labels["signing-alt"] = "Retrying with Phantom's sign-and-send…";
@@ -377,6 +413,30 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
           context: { inspection, transactionFormat, fallbackNotes: notes },
           onStage: (name) => setStage(labels[name] || ""),
           method: signMethod,
+          // Saved the moment the wallet-signed transaction is submitted, BEFORE confirmation and
+          // verification, so a timeout or failed lookup can never make a possibly-landed pool
+          // unrecoverable. It is marked as an unverified recovery record until the chain confirms it.
+          onSubmitted: (sig, blockhash) => {
+            try {
+              savePoolRecord(
+                buildSubmittedRecord({
+                  prepared: active.prepared,
+                  owner: publicKey.toBase58(),
+                  cluster: CLUSTER,
+                  mint: selected.mint,
+                  symbol: selected.symbol,
+                  name: selected.name,
+                  signature: sig,
+                  blockhash,
+                  solRaw: active.solRaw,
+                  tokenDeposited: fromRawUnits(active.tokenRaw, active.mintInfo.decimals),
+                })
+              );
+              submittedSaved = true;
+            } catch (saveErr) {
+              console.warn("Couldn't save the pool recovery record:", saveErr);
+            }
+          },
         });
 
       // ONE wallet request. If it fails (including Phantom -32603) nothing is retried automatically;
@@ -400,6 +460,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
         createdAt: Date.now(),
       };
       savePoolRecord(record);
+      // Verified: drop the recovery marker left by the submission-time record.
+      markPoolRecord(record.poolId, record.owner, { recovery: undefined, blockhash: undefined });
       // Update the EXISTING launch record for this mint in place (no second record).
       // The wallet stays locked; only confirmed liquidity removal unlocks it.
       markLiquidityCreated(publicKey.toBase58(), selected.mint, {
@@ -416,6 +478,13 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       notify("Pool transaction confirmed. Verifying the pool on-chain…", "success");
       walletTokens.refresh();
     } catch (err) {
+      if (submittedSaved) {
+        // The transaction was submitted: keep it as a recovery record and stop offering this plan.
+        setPlan(null);
+        setShowCreate(false);
+        setManaging("");
+        setRecordsVersion((v) => v + 1);
+      }
       fail(err);
     } finally {
       setBusy(false);
@@ -540,6 +609,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                   verified={verified}
                   onRemove={() => setManaging(record.poolId)}
                   onForget={() => forget(record)}
+                  onRecheck={() => refreshPool(record)}
                 />
               );
             })

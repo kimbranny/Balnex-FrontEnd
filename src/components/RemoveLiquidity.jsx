@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { CLUSTER } from "../config";
+import { assertExpectedNetwork, clusterLabel } from "../lib/network";
 import { prepareRemoveLiquidity } from "../lib/raydium";
 import { lpForPercent, estimateOutputs, minOutput } from "../lib/liquidityMath";
 import { StageError, inspectTransaction, signSendConfirm, simulateWithCost, toFailure } from "../lib/txRunner";
@@ -43,6 +45,7 @@ export default function RemoveLiquidity({
     setDone(null);
     setBusy(true);
     try {
+      await assertExpectedNetwork(connection);
       setStage("Building the withdrawal…");
       const raydium = await getRaydium();
       const built = await prepareRemoveLiquidity(raydium, {
@@ -170,8 +173,9 @@ export default function RemoveLiquidity({
             {failure.diag?.stage === "signing" && (
               <>
                 <p>
-                  This is a wallet-signing failure, not a Raydium or on-chain failure. Check that Phantom is set to Solana
-                  Devnet (Settings → Developer Settings → Testnet Mode) and unlocked, then retry. Every retry rebuilds the
+                  This is a wallet-signing failure, not a Raydium or on-chain failure. Check that Phantom is unlocked and set
+                  to {clusterLabel()}
+                  {CLUSTER === "devnet" ? " (Settings → Developer Settings → Testnet Mode)" : ""}, then retry. Every retry rebuilds the
                   withdrawal from fresh on-chain data and a fresh blockhash.
                 </p>
                 {failure.diag?.walletErrorCode === -32603 && method === "sign" && (

@@ -29,6 +29,8 @@ import Trending from "./pages/Trending";
 import EcosystemTools from "./pages/EcosystemTools";
 import ToolsMenuGroup from "./components/tools/ToolsMenuGroup";
 import { useHashRoute } from "./lib/useHashRoute";
+import { assertExpectedNetwork } from "./lib/network";
+import NetworkBanner from "./components/NetworkBanner";
 
 const MAX_U64 = 18446744073709551615n;
 
@@ -254,6 +256,9 @@ export default function App() {
     setCreateError("");
 
     try {
+      // Refuse to build anything if the RPC endpoint is on a different cluster than configured.
+      await assertExpectedNetwork(connection);
+
       // Generate a new mint account for this token.
       const mintKeypair = Keypair.generate();
 
@@ -451,7 +456,8 @@ export default function App() {
       openLiquidity(token.mint);
     } catch (error) {
       console.error("Token creation error:", error);
-      const message = friendlyError(error);
+      // A confirmed cluster mismatch keeps its own wording (friendlyError would rewrite it).
+      const message = error?.details?.networkMismatch ? error.message : friendlyError(error);
       setCreateError(message);
       notify(message, "error");
     } finally {
@@ -583,6 +589,8 @@ export default function App() {
       )}
 
       <main className="main">
+        <NetworkBanner />
+
         {/* CREATE TOKEN */}
         {page === "create" && launch && (
           <section className="panel">

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { getActiveLaunch } from "./launch";
+import { assertExpectedNetwork } from "./network";
 import { loadPoolRecords } from "./pools";
 import { classifyAll, planBatches, summarizeScan } from "./reclaim";
 import { closeAccountsBatch, estimateCloseFees, readBalance, scanTokenAccounts, verifyClosed } from "./reclaimChain";
@@ -138,6 +139,7 @@ export function useReclaim() {
       for (const index of indices) {
         update(index, { status: "running", stage: "preparing", failure: null });
         try {
+          await assertExpectedNetwork(connection);
           const { signature } = await closeAccountsBatch({
             connection,
             owner: publicKey,

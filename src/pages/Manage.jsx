@@ -19,6 +19,7 @@ import {
 } from "../lib/fees";
 import { clearPending, evaluatePending, getPending, savePending } from "../lib/feeGuards";
 import { readMetadata } from "../lib/metadata";
+import { assertExpectedNetwork } from "../lib/network";
 import { readMint } from "../lib/raydium";
 import { StageError, signSendConfirm, simulateWithCost, toFailure } from "../lib/txRunner";
 import { explorerAddress, explorerTx, fromRawUnits, shorten } from "../lib/utils";
@@ -125,6 +126,7 @@ export default function Manage({ walletTokens, onNavigate, onUseForLiquidity }) 
   // controlled by this wallet, then builds + simulates the single combined transaction.
   async function buildPlan(token) {
     if (!fee.ok) throw new StageError("prepare", fee.reason, { submitted: false });
+    await assertExpectedNetwork(connection);
 
     // 1) An earlier submission for this token might still be in flight or may have landed.
     //    Never build a second paid transaction until that is settled.
@@ -248,6 +250,8 @@ export default function Manage({ walletTokens, onNavigate, onUseForLiquidity }) 
         const short = plan.total + plan.networkFee + BUFFER_LAMPORTS - plan.balance;
         throw new StageError("prepare", `You need about ${sol(short)} more SOL to pay this fee.`, { submitted: false });
       }
+
+      await assertExpectedNetwork(connection);
 
       const labels = {
         signing: "Waiting for Phantom approval…",

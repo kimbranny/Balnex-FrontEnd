@@ -7,6 +7,7 @@
 import { PublicKey } from "@solana/web3.js";
 import { CLUSTER, WSOL_MINT } from "../config";
 import { fetchPool } from "./raydium";
+import { RECOVERY_SUBMITTED, classifySubmission, describeSubmission } from "./poolRecovery";
 
 const KEY = `balnex:pools:v1:${CLUSTER}`;
 
@@ -56,11 +57,35 @@ export function savePoolRecord(record) {
   write(mergePoolRecords([record, ...loadPoolRecords()]));
 }
 
+// Updates fields of one existing record. A patch value of undefined removes that field.
+export function markPoolRecord(poolId, owner, patch) {
+  write(
+    loadPoolRecords().map((r) => {
+      if (r.poolId !== poolId || r.owner !== owner) return r;
+      const next = { ...r, ...patch };
+      for (const key of Object.keys(patch)) if (patch[key] === undefined) delete next[key];
+      return next;
+    })
+  );
+}
+
 export function deletePoolRecord(poolId, owner) {
   write(loadPoolRecords().filter((r) => !(r.poolId === poolId && r.owner === owner)));
 }
 
-// status: verified | not_found | invalid | error
+// For a record saved at submission time whose pool account isn't visible yet: asks the chain what
+// happened to the transaction. Never concludes "failed" from a lookup error (errors propagate).
+export async function checkSubmittedRecord(connection, record) {
+  const { value } = await connection.getSignatureStatuses([record.signature], { searchTransactionHistory: true });
+  const status = value[0];
+  const valid =
+    !status && record.blockhash
+      ? await connection.isBlockhashValid(record.blockhash, { commitment: "confirmed" }).then((r) => r.value).catch(() => null)
+      : null;
+  return { ...describeSubmission(classifySubmission(status, valid)), signature: record.signature };
+}
+
+// status: verified | emptied | submitted | failed | expired | not_found | invalid | error
 export async function verifyPool({ connection, getRaydium, record, owner }) {
   const sdk = await import("@raydium-io/raydium-sdk-v2");
   const programId =
@@ -76,6 +101,7 @@ export async function verifyPool({ connection, getRaydium, record, owner }) {
   try {
     const account = await connection.getAccountInfo(poolKey, "confirmed");
     if (!account) {
+      if (record.recovery === RECOVERY_SUBMITTED && record.signature) return await checkSubmittedRecord(connection, record);
       return { status: "not_found", message: `No pool account exists at this address on Solana ${CLUSTER}.` };
     }
     if (!account.owner.equals(programId)) {
