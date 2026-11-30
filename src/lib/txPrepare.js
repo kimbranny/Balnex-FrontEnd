@@ -8,10 +8,13 @@
 // One getLatestBlockhash call, only when the blockhash is actually missing. No retry loop.
 export const isVersionedTx = (tx) => !!tx && typeof tx.version !== "undefined" && !!tx.message;
 
-export async function finalizeLegacyTransaction(connection, tx, feePayer) {
+// `force` replaces an existing blockhash with a fresh one. Used immediately before the wallet is asked
+// to sign, so the transaction's ~60-90s life is spent while the person approves, not while it waited.
+// Only legacy transactions are touched (nothing is signed yet, so nothing is invalidated).
+export async function finalizeLegacyTransaction(connection, tx, feePayer, { force = false } = {}) {
   if (!tx || isVersionedTx(tx)) return tx;
   if (!tx.feePayer && feePayer) tx.feePayer = feePayer;
-  if (!tx.recentBlockhash) {
+  if (force || !tx.recentBlockhash) {
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
     if (!blockhash) throw new Error("The RPC returned no recent blockhash.");
     tx.recentBlockhash = blockhash;

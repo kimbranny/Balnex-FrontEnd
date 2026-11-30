@@ -542,7 +542,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       }
 
       const labels = {
-        signing: "Waiting for your wallet to sign…",
+        signing: "Waiting for your wallet to sign… approve within about 45 seconds",
         submitting: "Sending to Solana Devnet…",
         confirming: "Waiting for confirmation…",
       };
@@ -557,6 +557,16 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
           onStage: (name) => setStage(labels[name] || ""),
           method: signMethod,
         });
+
+      // Stamp a fresh blockhash right before the wallet opens: the review, the cost check and the
+      // simulation all happen before this, and a blockhash only lives about a minute.
+      if (active.legacy) {
+        try {
+          await finalizeLegacyTransaction(connection, active.prepared.built.transaction, publicKey, { force: true });
+        } catch (err) {
+          throw new StageError("prepare", `Couldn't get a fresh blockhash before signing (${err?.message || err}). Nothing was sent.`, { submitted: false, cause: err });
+        }
+      }
 
       // ONE wallet request. If it fails (including Phantom -32603) nothing is retried automatically;
       // the user chooses a retry, which rebuilds everything from fresh on-chain state.

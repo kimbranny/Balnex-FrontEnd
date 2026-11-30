@@ -34,5 +34,11 @@ let err; try { await m.finalizeLegacyTransaction({ getLatestBlockhash: async () 
 check("RPC failure propagates (no silent fallback)", err?.message === "rpc down");
 let err2; try { await m.finalizeLegacyTransaction({ getLatestBlockhash: async () => ({}) }, legacyTx(), payer); } catch (e) { err2 = e; }
 check("empty blockhash response is rejected", /no recent blockhash/.test(err2?.message || ""));
+const c4 = conn(); const stale = legacyTx(); stale.recentBlockhash = "STALE"; stale.feePayer = payer;
+await m.finalizeLegacyTransaction(c4, stale, payer, { force: true });
+check("force: replaces a stale blockhash with a fresh one (one RPC call)", stale.recentBlockhash === "BH1" && c4.calls === 1);
+const c5 = conn(); const v = { version: 0, message: { recentBlockhash: "V" } };
+await m.finalizeLegacyTransaction(c5, v, payer, { force: true });
+check("force never touches a VersionedTransaction", c5.calls === 0 && v.message.recentBlockhash === "V");
 console.log(`legacy tx finalization (mocked; not a Phantom/Devnet test): ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
