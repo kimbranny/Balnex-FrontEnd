@@ -96,6 +96,46 @@ const wsolToken = () =>
     name: "Wrapped SOL",
   });
 
+// The SDK's legacy build() returns a Transaction with a fee payer but NO recent blockhash (it only
+// sets one inside its own execute(), which BALNEX doesn't use). Without it web3.js throws
+// "Transaction recentBlockhash required" as soon as the message is compiled (fee estimate,
+// simulation, signing). This completes a legacy transaction in place; instructions are untouched.
+// Versioned (V0) transactions already carry a blockhash and are returned unchanged.
+export async function completeLegacyTransaction(connection, built, payer, commitment = "confirmed") {
+  const tx = built?.transaction;
+  if (!tx) return built;
+  if (tx.version !== undefined && tx.message) return built; // V0: nothing to do
+
+  if (!tx.recentBlockhash) {
+    let latest;
+    try {
+      latest = await connection.getLatestBlockhash(commitment);
+    } catch (err) {
+      throw new StageError(
+        "prepare",
+        `Couldn't get a recent blockhash from the network (${err?.message || "network error"}). Try again in a moment.`,
+        { submitted: false, cause: err }
+      );
+    }
+    tx.recentBlockhash = latest.blockhash;
+    tx.lastValidBlockHeight = latest.lastValidBlockHeight;
+  }
+
+  if (!tx.feePayer) {
+    tx.feePayer = payer;
+  } else if (payer && !tx.feePayer.equals(payer)) {
+    throw new StageError("prepare", "The pool transaction's fee payer isn't your connected wallet.", {
+      submitted: false,
+    });
+  }
+
+  // Extra signers supplied by the SDK (if any) must sign after the blockhash is set.
+  if (Array.isArray(built.signers) && built.signers.length > 0) {
+    tx.partialSign(...built.signers);
+  }
+  return built;
+}
+
 // Builds (does not send) the create-pool transaction.
 export async function prepareCreatePool(raydium, { mintInfo, tokenRaw, solRaw, legacy = false }) {
   const sdk = await import("@raydium-io/raydium-sdk-v2");
@@ -146,6 +186,10 @@ export async function prepareCreatePool(raydium, { mintInfo, tokenRaw, solRaw, l
       submitted: false,
       cause: err,
     });
+  }
+
+  if (legacy) {
+    await completeLegacyTransaction(raydium.connection, built, raydium.ownerPubKey);
   }
 
   const address = built.extInfo?.address || {};

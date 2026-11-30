@@ -14,6 +14,7 @@ import { loadRaydium, prepareCreatePool, readMint } from "../lib/raydium";
 import {
   StageError,
   inspectTransaction,
+  messageOf,
   signSendConfirm,
   simulateWithCost,
   toFailure,
@@ -263,7 +264,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     }
     let networkFee = 5000;
     try {
-      const fee = await connection.getFeeForMessage(tx.message, "confirmed");
+      const fee = await connection.getFeeForMessage(messageOf(tx), "confirmed");
       if (typeof fee?.value === "number") networkFee = fee.value;
     } catch {
       // keep the default estimate
