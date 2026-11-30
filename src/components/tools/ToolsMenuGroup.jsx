@@ -1,4 +1,4 @@
-import { TOOLS, statusLabel } from "../../tools/registry";
+import { TOOLS, statusShortLabel } from "../../tools/registry";
 import "../../styles/tools.css";
 
 // The "Ecosystem Tools" group inside the hamburger menu. Lives under the main navigation
@@ -18,7 +18,7 @@ export default function ToolsMenuGroup({ route, onNavigate }) {
           >
             <span className="nav-icon">{tool.icon}</span>
             {tool.title}
-            <span className="nav-soon">{statusLabel(tool.status)}</span>
+            <span className="nav-soon">{statusShortLabel(tool.status)}</span>
           </button>
         );
       })}

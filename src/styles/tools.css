@@ -128,3 +128,64 @@
     grid-template-columns: 1fr 1fr;
   }
 }
+
+/* Reclaim SOL */
+
+.tool-actions {
+  display: flex;
+  gap: 16px;
+  margin-top: -6px;
+}
+
+.account-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.account-row,
+.batch-row {
+  padding: 12px 14px;
+  background: var(--surface-light);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.account-row input[type="checkbox"] {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
+.account-main,
+.batch-row {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.account-main small,
+.batch-row small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.account-caution {
+  color: #ffc76b !important;
+}
+
+.account-ineligible summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.account-ineligible .tool-list {
+  margin-top: 12px;
+}

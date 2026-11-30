@@ -82,11 +82,18 @@ t.ok(
   "every tool has title, icon and summary",
   T.TOOLS.every((x) => x.title && x.icon && x.summary),
 );
-t.ok("every tool is coming-soon in Phase 2", T.TOOLS.every((x) => x.status === "coming-soon"));
 t.ok(
-  "every tool status has a label",
-  T.TOOLS.every((x) => T.statusLabel(x.status) === "Coming soon"),
+  "only built tools are beta; the rest stay coming-soon",
+  T.TOOLS.filter((x) => x.status === "beta").map((x) => x.slug).join(",") === "reclaim" &&
+    T.TOOLS.filter((x) => x.slug !== "reclaim").every((x) => x.status === "coming-soon"),
 );
+t.ok("no tool is labelled fully live before on-chain testing", T.TOOLS.every((x) => ["beta", "coming-soon"].includes(x.status)));
+t.ok(
+  "every tool status has a label and a short label",
+  T.TOOLS.every((x) => T.statusLabel(x.status) !== "Unavailable" && T.statusShortLabel(x.status) !== "Unavailable"),
+);
+t.ok("beta label says it is untested on-chain", T.statusLabel("beta").includes("untested on-chain"));
+t.ok("isAvailable: beta yes, coming-soon no", T.isAvailable({ status: "beta" }) && !T.isAvailable({ status: "coming-soon" }));
 t.ok("unknown status label is not 'live'", T.statusLabel("nope") === "Unavailable");
 t.ok("getTool finds by slug", T.getTool("swap")?.title === "Swap");
 t.ok("getTool unknown -> null", T.getTool("nope") === null);

@@ -11,7 +11,7 @@ export default function ToolsDashboard() {
         <span className="eyebrow">ECOSYSTEM TOOLS</span>
         <h2>Wallet &amp; creator tools</h2>
         <p className="muted">
-          Utilities for managing your Solana wallet. They're being built one at a time and none of them is available yet.
+          Utilities for managing your Solana wallet, built one at a time. Tools marked Coming soon aren't available yet. Beta tools are built but haven't been tested on-chain yet.
         </p>
       </div>
 
