@@ -37,6 +37,20 @@ const err32603 = Object.assign(new Error("Unexpected error"), { code: -32603, na
 // 7. error classification text
 { const info = R.userMessage(new R.StageError("signing", "x", { submitted: false })); t.ok("signing failure message says nothing submitted", /Nothing was submitted/.test(info.outcome) && info.title === "Wallet signing failed"); }
 
+// 8. Submission "Blockhash not found" after a successful signature (regression for the live failure)
+{   const mk = (valid) => ({ isBlockhashValid: async () => ({ value: valid }), sendRawTransaction: async () => { throw new Error("failed: Transaction simulation failed: Blockhash not found."); } });
+  const run = async (conn, signedTx) => { try { await R.signSendConfirm({ connection: conn, transaction: { recentBlockhash: "OLD", instructions: [1, 2, 3, 4], compileMessage() { return { recentBlockhash: "OLD" }; }, serialize: () => new Uint8Array(1) }, signTransaction: async () => signedTx }); } catch (e) { return e; } };
+  const sameSigned = { recentBlockhash: "OLD", instructions: [1, 2, 3, 4, 5, 6], serialize: () => new Uint8Array(1) };
+  // first isBlockhashValid call (pre-sign guard) must pass, later ones report expiry
+  let n = 0; const expiring = { isBlockhashValid: async () => ({ value: n++ === 0 }), sendRawTransaction: mk(true).sendRawTransaction };
+  let e = await run(expiring, sameSigned);
+  t.ok("blockhash expired during wallet prompt: explained, nothing submitted", e?.stage === "submission" && e.details.submitted === false && /expired while the wallet prompt was open/.test(e.message));
+  t.ok("records what the wallet did (instruction counts, same blockhash, expired)", e?.details.extra?.walletEffects?.signedInstructionCount === 6 && e.details.extra.walletEffects.builtInstructionCount === 4 && e.details.extra.walletEffects.blockhashChangedByWallet === false && e.details.extra.walletEffects.blockhashStillValid === false);
+  e = await run(mk(true), { ...sameSigned, recentBlockhash: "NEW" });
+  t.ok("wallet replaced the blockhash: reported as such", /replaced the transaction's blockhash/.test(e?.message) && e.details.extra.walletEffects.blockhashChangedByWallet === true);
+  e = await run(mk(true), sameSigned);
+  t.ok("blockhash still valid: original RPC message kept", /Blockhash not found/.test(e?.message) && e.details.extra.walletEffects.blockhashStillValid === true); }
+
 // ---- withdrawal math ----
 t.ok("25/50/75/100% of LP balance", [25, 50, 75, 100].map((p) => String(L.lpForPercent(1000n, p))).join() === "250,500,750,1000");
 t.ok("percent rounds down on raw units", L.lpForPercent(999n, 50) === 499n);

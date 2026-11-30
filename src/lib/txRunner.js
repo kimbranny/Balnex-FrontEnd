@@ -450,6 +450,29 @@ const attemptRecord = (method, err) => ({
   message: err?.error?.message || err?.message || null,
 });
 
+const instructionCountOf = (tx) =>
+  !tx ? null : isVersioned(tx) ? tx.message?.compiledInstructions?.length ?? null : tx.instructions?.length ?? null;
+const blockhashOf = (tx) => (!tx ? null : isVersioned(tx) ? tx.message?.recentBlockhash ?? null : tx.recentBlockhash ?? null);
+
+// What changed between the transaction BALNEX built and the one the wallet returned.
+export async function describeWalletEffects(connection, built, signed, walletPromptMs) {
+  const builtBlockhash = blockhashOf(built);
+  const signedBlockhash = blockhashOf(signed);
+  const checked = signedBlockhash || builtBlockhash;
+  const blockhashStillValid = checked
+    ? await connection.isBlockhashValid(checked, { commitment: "confirmed" }).then((r) => r.value).catch(() => null)
+    : null;
+  return {
+    walletPromptMs,
+    builtBlockhash,
+    signedBlockhash,
+    blockhashChangedByWallet: !!(builtBlockhash && signedBlockhash && builtBlockhash !== signedBlockhash),
+    blockhashStillValid,
+    builtInstructionCount: instructionCountOf(built),
+    signedInstructionCount: instructionCountOf(signed),
+  };
+}
+
 async function signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method }) {
   const useSignAndSend = method === "signAndSend";
   if (useSignAndSend ? typeof sendTransaction !== "function" : typeof signTransaction !== "function") {
@@ -475,6 +498,7 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
 
   if (!useSignAndSend) {
     onStage?.("signing");
+    const signStartedAt = Date.now();
     try {
       signed = await signTransaction(transaction);
     } catch (err) {
@@ -505,11 +529,25 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
       if (!logs && typeof err?.getLogs === "function") {
         logs = await err.getLogs(connection).catch(() => null);
       }
-      throw new StageError("submission", `${err?.message || "The network rejected the transaction."} ${lastLogLine(logs)}`.trim(), {
+      // "Blockhash not found" after a successful signature means the signed transaction's blockhash is
+      // unknown to the RPC. Record what the wallet did to the transaction and whether the blockhash is
+      // still valid (one extra RPC call, failure path only) so the cause is evidence, not a guess.
+      let walletEffects = null;
+      let message = `${err?.message || "The network rejected the transaction."} ${lastLogLine(logs)}`.trim();
+      if (/blockhash not found/i.test(err?.message || "")) {
+        walletEffects = await describeWalletEffects(connection, transaction, signed, Date.now() - signStartedAt);
+        if (walletEffects.blockhashChangedByWallet) {
+          message = "The wallet replaced the transaction's blockhash, and the network doesn't recognise the new one. Nothing was sent.";
+        } else if (walletEffects.blockhashStillValid === false) {
+          message = `The transaction's blockhash expired while the wallet prompt was open (about ${Math.round(walletEffects.walletPromptMs / 1000)}s). Nothing was sent. Review again and approve in Phantom within about a minute.`;
+        }
+      }
+      throw new StageError("submission", message, {
         submitted: false,
         logs,
         attempts,
         cause: err,
+        extra: walletEffects ? { walletEffects } : undefined,
       });
     }
   } else {
