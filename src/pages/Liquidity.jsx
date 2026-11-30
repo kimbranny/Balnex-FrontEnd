@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { useConnectSheet } from "../components/WalletSheet";
-import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { ComputeBudgetProgram, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { useToast } from "../components/Toast";
 import { CLUSTER, ENDPOINT, RPC_CONFIG, WSOL_MINT } from "../config";
 import Diagnostics from "../components/Diagnostics";
@@ -35,6 +35,7 @@ const SELF_TEST_CASES = [
   // cost" first so there is a transaction to split.
   { id: "pool-all-static", label: "Pool tx: all instructions, V0 without lookup table", version: "v0", commitment: "confirmed", pool: "all" },
   { id: "pool-sdk-path", label: "Pool tx: exact transaction via signAllTransactions (the Raydium SDK's own signing path)", version: "v0", commitment: "confirmed", pool: "sdk" },
+  { id: "pool-budget", label: "Pool tx: legacy + our own compute-budget instructions (so Phantom adds none)", version: "legacy", commitment: "confirmed", pool: "budget" },
   { id: "pool-wsol-only", label: "Pool tx: only the SOL wrap/unwrap instructions", version: "v0", commitment: "confirmed", pool: "wsol" },
   { id: "pool-raydium-only", label: "Pool tx: only the Raydium instruction (with its lookup table)", version: "v0", commitment: "confirmed", pool: "raydium" },
 ];
@@ -290,15 +291,31 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       }
       if (c.pool) {
         const src = lastPoolTx.current;
-        if (!src || !src.message?.addressTableLookups) throw new Error("Run Review pool cost first so there is a pool transaction to split.");
-        const tables = (
-          await Promise.all(src.message.addressTableLookups.map((l) => connection.getAddressLookupTable(l.accountKey).then((r) => r.value)))
-        ).filter(Boolean);
-        const all = TransactionMessage.decompile(src.message, { addressLookupTableAccounts: tables }).instructions;
+        if (!src) throw new Error("Run Review pool cost first so there is a pool transaction to split.");
+        // V0 transactions carry lookup tables inside their message; a legacy Transaction just lists instructions.
+        let tables = [];
+        let all;
+        if (src.message?.addressTableLookups) {
+          tables = (
+            await Promise.all(src.message.addressTableLookups.map((l) => connection.getAddressLookupTable(l.accountKey).then((r) => r.value)))
+          ).filter(Boolean);
+          all = TransactionMessage.decompile(src.message, { addressLookupTableAccounts: tables }).instructions;
+        } else {
+          all = src.instructions;
+        }
         const isRay = (ix) => !BASE_PROGRAMS.has(ix.programId.toBase58());
-        const ixs = c.pool === "all" ? all : c.pool === "wsol" ? all.filter((ix) => !isRay(ix)) : all.filter(isRay);
+        let ixs = c.pool === "all" || c.pool === "budget" ? all : c.pool === "wsol" ? all.filter((ix) => !isRay(ix)) : all.filter(isRay);
+        if (c.pool === "budget") {
+          ixs = [
+            ComputeBudgetProgram.setComputeUnitLimit({ units: 400000 }),
+            ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1 }),
+            ...ixs,
+          ];
+        }
         const msg = new TransactionMessage({ payerKey: publicKey, recentBlockhash: blockhash, instructions: ixs });
-        versioned = new VersionedTransaction(msg.compileToV0Message(c.pool === "raydium" ? tables : []));
+        versioned = new VersionedTransaction(
+          c.pool === "budget" ? msg.compileToLegacyMessage() : msg.compileToV0Message(c.pool === "raydium" ? tables : [])
+        );
         line0 = `${c.label} [${ixs.length} instr, ${versioned.serialize().length} bytes]`;
       } else {
         const message = new TransactionMessage({
@@ -308,8 +325,9 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
         });
         versioned = new VersionedTransaction(c.version === "v0" ? message.compileToV0Message() : message.compileToLegacyMessage());
       }
+      const t0 = Date.now();
       await signTransaction(versioned);
-      line = `${line0}: Phantom signed OK (not sent)`;
+      line = `${line0}: Phantom signed OK in ${((Date.now() - t0) / 1000).toFixed(1)}s (not sent)`;
     } catch (err) {
       line = `${line0}: PHANTOM FAILED (${err?.error?.code ?? err?.code ?? "?"} ${err?.error?.message || err?.message})`;
     }
@@ -694,7 +712,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
               </div>
             )}
             <Diagnostics data={diag} />
-            {errInfo?.title === "Wallet signing failed" && (
+            {(errInfo?.title === "Wallet signing failed" || diag?.extra?.walletEffects) && (
               <div className="metric-box">
                 <strong>Diagnostics (nothing is sent)</strong>
                 <button type="button" className="text-button" onClick={handleRpcTest}>
