@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { useConnectSheet } from "./components/WalletSheet";
 import WalletMenu from "./components/WalletMenu";
@@ -14,7 +14,7 @@ import {
   MINT_SIZE,
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
-import { Keypair, SystemProgram, Transaction, VersionedTransaction } from "@solana/web3.js";
+import { Keypair, PublicKey, SystemProgram, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { useToast } from "./components/Toast";
 import { CLUSTER } from "./config";
 import { explorerAddress, explorerTx, friendlyError, saveLocalToken, shorten } from "./lib/utils";
@@ -30,6 +30,17 @@ import EcosystemTools from "./pages/EcosystemTools";
 import ToolsMenuGroup from "./components/tools/ToolsMenuGroup";
 import { useHashRoute } from "./lib/useHashRoute";
 import { assertExpectedNetwork } from "./lib/network";
+import { signSendConfirm } from "./lib/txRunner";
+import {
+  ATTEMPTS_EVENT,
+  getAttemptToShow,
+  getUnresolvedAttempt,
+  removeAttempt,
+  resolveAttempt,
+  submitAndVerifyToken,
+  updateAttempt,
+} from "./lib/tokenCreation";
+import TokenAttemptPanel from "./components/TokenAttemptPanel";
 import NetworkBanner from "./components/NetworkBanner";
 
 const MAX_U64 = 18446744073709551615n;
@@ -102,6 +113,17 @@ export default function App() {
   const launch = useActiveLaunch(walletAddress);
   const creatingRef = useRef(false);
   const prevLaunch = useRef(null);
+
+  // Token-creation attempt that still needs attention (unresolved, or finished but not verified).
+  // Stored in this browser by lib/tokenCreation.js; see that file for the status meanings.
+  const [attemptTick, setAttemptTick] = useState(0);
+  const [rechecking, setRechecking] = useState(false);
+  useEffect(() => {
+    const bump = () => setAttemptTick((t) => t + 1);
+    window.addEventListener(ATTEMPTS_EVENT, bump);
+    return () => window.removeEventListener(ATTEMPTS_EVENT, bump);
+  }, []);
+  const shownAttempt = useMemo(() => (walletAddress ? getAttemptToShow(walletAddress) : null), [walletAddress, attemptTick]);
 
   // When a launch ends (completed or abandoned), drop the old "token created" screen so
   // Create Token is available again.
@@ -249,6 +271,13 @@ export default function App() {
       navigate("create");
       return;
     }
+    // A previous attempt that may still land (or is awaiting verification) must be settled first,
+    // otherwise a retry could create a second token. Read straight from storage.
+    if (getUnresolvedAttempt(publicKey.toBase58())) {
+      notify("A previous token creation is still unresolved. Recheck it below before creating another.", "error");
+      navigate("create");
+      return;
+    }
     if (creatingRef.current) return;
     creatingRef.current = true;
 
@@ -390,28 +419,35 @@ export default function App() {
       // Sign the new mint account with its generated keypair.
       transaction.partialSign(mintKeypair);
 
-      // Ask Phantom to approve and sign the transaction.
-      const signedTransaction = await signTransaction(transaction);
+      const walletBase58 = publicKey.toBase58();
+      const mintBase58 = mintKeypair.publicKey.toBase58();
+      const attemptFields = {
+        wallet: walletBase58,
+        mint: mintBase58,
+        tokenAccount: associatedTokenAccount.toBase58(),
+        name: name.trim(),
+        symbol,
+        supply,
+        decimals: tokenDecimals,
+        mintRevoked: mintAuthority === "revoke",
+        freezeRevoked: freezeAuthority === "revoke",
+        metadataAttached,
+        updateRevoked: metadataAttached && updateAuthority === "revoke",
+      };
 
-      // Submit the signed transaction to the configured Solana network.
-      const signature = await connection.sendRawTransaction(signedTransaction.serialize(), {
-        skipPreflight: false,
-        preflightCommitment: "confirmed",
+      // Sign, submit, confirm and verify the mint through the shared runner. A recovery record is
+      // saved before the broadcast; any uncertain outcome keeps it and is reported as uncertain.
+      const { signature } = await submitAndVerifyToken({
+        connection,
+        transaction,
+        signTransaction,
+        signSendConfirm,
+        attemptFields,
+        blockhash: latestBlockhash.blockhash,
+        programId: TOKEN_PROGRAM_ID.toBase58(),
+        mintKey: mintKeypair.publicKey,
+        toKey: (value) => new PublicKey(value),
       });
-
-      // Wait for blockchain confirmation.
-      const confirmation = await connection.confirmTransaction(
-        {
-          signature,
-          blockhash: latestBlockhash.blockhash,
-          lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
-        },
-        "confirmed"
-      );
-
-      if (confirmation.value.err) {
-        throw new Error("The Solana transaction failed. No successful token creation was confirmed.");
-      }
 
       const token = {
         mint: mintKeypair.publicKey.toBase58(),
@@ -430,39 +466,83 @@ export default function App() {
         createdAt: Date.now(),
       };
 
-      // Remember name/symbol locally (the logo is too large for localStorage).
-      saveLocalToken({
-        mint: token.mint,
-        name: token.name,
-        symbol: token.symbol,
-        decimals: tokenDecimals,
-        supply,
-        createdAt: token.createdAt,
-      });
-
-      // Confirmed on-chain: lock the wallet to this launch, then go straight to Create Pool.
-      startLaunch({
-        wallet: publicKey.toBase58(),
-        mint: token.mint,
-        name: token.name,
-        symbol: token.symbol,
-        signature,
-        decimals: tokenDecimals,
-      });
-
-      setCreatedToken(token);
-      notify("Token created. Now create its liquidity pool.", "success");
-      walletTokens.refresh();
-      openLiquidity(token.mint);
+      finishCreation(token);
     } catch (error) {
       console.error("Token creation error:", error);
-      // A confirmed cluster mismatch keeps its own wording (friendlyError would rewrite it).
-      const message = error?.details?.networkMismatch ? error.message : friendlyError(error);
+      // Classified messages and a confirmed cluster mismatch keep their own wording
+      // (friendlyError would rewrite them).
+      const message = error?.details?.preformatted || error?.details?.networkMismatch ? error.message : friendlyError(error);
       setCreateError(message);
       notify(message, "error");
     } finally {
       creatingRef.current = false;
       setIsCreating(false);
+    }
+  }
+
+  // Runs only once the mint is verified on-chain: remember it locally, lock the wallet to this
+  // launch, and go straight to Create Pool.
+  function finishCreation(token) {
+    // Remember name/symbol locally (the logo is too large for localStorage).
+    saveLocalToken({
+      mint: token.mint,
+      name: token.name,
+      symbol: token.symbol,
+      decimals: token.decimals,
+      supply: token.supply,
+      createdAt: token.createdAt,
+    });
+
+    startLaunch({
+      wallet: publicKey.toBase58(),
+      mint: token.mint,
+      name: token.name,
+      symbol: token.symbol,
+      signature: token.signature,
+      decimals: token.decimals,
+    });
+
+    setCreatedToken(token);
+    notify("Token created. Now create its liquidity pool.", "success");
+    walletTokens.refresh();
+    openLiquidity(token.mint);
+  }
+
+  // Manual recheck of a saved attempt (never creates or sends anything).
+  async function recheckAttempt(attempt) {
+    if (rechecking) return;
+    setRechecking(true);
+    try {
+      const result = await resolveAttempt(connection, attempt, {
+        programId: TOKEN_PROGRAM_ID.toBase58(),
+        toKey: (value) => new PublicKey(value),
+      });
+      updateAttempt(attempt.wallet, attempt.mint, { status: result.status, problems: result.problems });
+      if (result.status === "verified") {
+        finishCreation({
+          mint: attempt.mint,
+          tokenAccount: attempt.tokenAccount,
+          signature: attempt.signature,
+          name: attempt.name,
+          symbol: attempt.symbol,
+          description: "",
+          supply: attempt.supply,
+          decimals: attempt.decimals,
+          mintRevoked: attempt.mintRevoked,
+          freezeRevoked: attempt.freezeRevoked,
+          metadataAttached: attempt.metadataAttached,
+          updateRevoked: attempt.updateRevoked,
+          image: null,
+          createdAt: attempt.createdAt,
+        });
+      } else {
+        notify(result.message, result.status === "mismatch" ? "error" : "info");
+      }
+    } catch (err) {
+      console.warn("Recheck failed:", err);
+      notify("Couldn't check the chain right now. Your transaction details are saved; try again in a moment.", "error");
+    } finally {
+      setRechecking(false);
     }
   }
 
@@ -610,6 +690,17 @@ export default function App() {
               </h1>
               <p>Create, secure and list a Solana token in minutes.</p>
             </section>
+
+            {shownAttempt && (
+              <section className="panel">
+                <TokenAttemptPanel
+                  attempt={shownAttempt}
+                  busy={rechecking}
+                  onRecheck={() => recheckAttempt(shownAttempt)}
+                  onDismiss={() => removeAttempt(shownAttempt.wallet, shownAttempt.mint)}
+                />
+              </section>
+            )}
 
             <section className="panel guided-panel">
               <div className="guided-progress">
