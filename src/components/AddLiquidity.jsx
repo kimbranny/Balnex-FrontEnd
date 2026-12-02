@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CLUSTER, WSOL_MINT } from "../config";
 import {
-  ADD_ATTEMPTS_EVENT,
   ADD_SLIPPAGE_OPTIONS,
   addSlippageBps,
   classifyAddError,
@@ -21,6 +20,7 @@ import {
   validateAdd,
   withCap,
 } from "../lib/addLiquidity";
+import { LIQUIDITY_ATTEMPT_EVENTS, otherFlowBlock } from "../lib/liquidityGuard";
 import { assertExpectedNetwork, clusterLabel } from "../lib/network";
 import { fetchPoolBalances, readTokenBalanceRaw } from "../lib/poolBalances";
 import { loadPoolState, prepareAddLiquidity } from "../lib/raydium";
@@ -86,11 +86,17 @@ export default function AddLiquidity({
   getRaydiumRef.current = getRaydium;
 
   // ---- persisted attempt for the selected pool (recovery) ----
-  const syncAttempt = useCallback(() => setAttempt(poolId ? getAddAttemptToShow(wallet, poolId) : null), [wallet, poolId]);
+  const [crossBlock, setCrossBlock] = useState("");
+  const syncAttempt = useCallback(() => {
+    setAttempt(poolId ? getAddAttemptToShow(wallet, poolId) : null);
+    setCrossBlock(poolId ? otherFlowBlock("deposit", wallet, poolId) : "");
+  }, [wallet, poolId]);
   useEffect(() => {
     syncAttempt();
-    window.addEventListener(ADD_ATTEMPTS_EVENT, syncAttempt);
-    return () => window.removeEventListener(ADD_ATTEMPTS_EVENT, syncAttempt);
+    for (const name of LIQUIDITY_ATTEMPT_EVENTS) window.addEventListener(name, syncAttempt);
+    return () => {
+      for (const name of LIQUIDITY_ATTEMPT_EVENTS) window.removeEventListener(name, syncAttempt);
+    };
   }, [syncAttempt]);
 
   // ---- pool state + balances ----
@@ -201,6 +207,8 @@ export default function AddLiquidity({
       if (unresolved) {
         throw new StageError("prepare", "An earlier add to this pool is still unresolved. Recheck it before adding again.", { submitted: false });
       }
+      const blockedByWithdrawal = otherFlowBlock("deposit", wallet, poolId);
+      if (blockedByWithdrawal) throw new StageError("prepare", blockedByWithdrawal, { submitted: false });
       await assertExpectedNetwork(connection);
       setStage("Reading the pool…");
       const raydium = await getRaydium();
@@ -282,6 +290,8 @@ export default function AddLiquidity({
       if (getAddAttemptToShow(wallet, poolId) && isUnresolvedAdd(getAddAttemptToShow(wallet, poolId))) {
         throw new StageError("prepare", "An earlier add to this pool is still unresolved. Recheck it before adding again.", { submitted: false });
       }
+      const blockedByWithdrawal = otherFlowBlock("deposit", wallet, poolId);
+      if (blockedByWithdrawal) throw new StageError("prepare", blockedByWithdrawal, { submitted: false });
       await assertExpectedNetwork(connection);
 
       // LP balance right before signing: the baseline for verifying the result.
@@ -379,7 +389,7 @@ export default function AddLiquidity({
   const plan = review?.plan;
   const reviewStale = review && Date.now() - review.builtAt > PLAN_MAX_AGE_MS;
   const blockedMessage = estimate?.check && !estimate.check.ok ? estimate.check.problems[0].message : "";
-  const canReview = Boolean(estimate?.pair) && !blockedMessage && !unresolved && !busy && !stateLoading && !balancesLoading && Boolean(balances);
+  const canReview = Boolean(estimate?.pair) && !blockedMessage && !unresolved && !crossBlock && !busy && !stateLoading && !balancesLoading && Boolean(balances);
 
   const shareNow = state && balances && state.lpSupply > 0n ? (Number(balances.lp) / Number(state.lpSupply)) * 100 : 0;
   const estShare = state && balances && estimate?.pair ? shareAfter(balances.lp, estimate.pair.lpRaw, state.lpSupply) : 0;
@@ -554,6 +564,15 @@ export default function AddLiquidity({
             </div>
           )}
 
+          {crossBlock && (
+            <div className="notice notice-error" role="status">
+              <div>
+                <strong>Another liquidity transaction is unresolved</strong>
+                <p>{crossBlock}</p>
+              </div>
+            </div>
+          )}
+
           {done && (
             <div className="success-banner">
               <span>✓</span>
@@ -672,8 +691,8 @@ export default function AddLiquidity({
               )}
 
               <button type="button" className="primary" disabled={!canReview} onClick={handleReview}>
-                {busy ? stage || "Checking…" : unresolved ? "Recheck the earlier add first" : "Review the transaction"}
-                {!busy && !unresolved && <span> →</span>}
+                {busy ? stage || "Checking…" : unresolved ? "Recheck the earlier add first" : crossBlock ? "Recheck the withdrawal first" : "Review the transaction"}
+                {!busy && !unresolved && !crossBlock && <span> →</span>}
               </button>
               {!balances && !balancesLoading && !balancesError && <small className="helper">Waiting for your balances…</small>}
             </>

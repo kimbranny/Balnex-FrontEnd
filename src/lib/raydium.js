@@ -337,7 +337,9 @@ export async function refreshWalletTokenAccounts(raydium, { optional = false } =
     throw new StageError("prepare", "Couldn't refresh your token accounts, so the withdrawal wasn't built. Nothing was sent.", { submitted: false });
   }
   try {
-    await raydium.account.fetchWalletTokenAccounts({ forceUpdate: true });
+    // commitment is explicit: left undefined the SDK reads the list at the connection's default (finalized)
+    // level, which can lag the "confirmed" LP reads BALNEX shows by many seconds.
+    await raydium.account.fetchWalletTokenAccounts({ forceUpdate: true, commitment: "confirmed" });
   } catch (err) {
     throw new StageError("prepare", `Couldn't refresh your token accounts: ${err?.message || err}. Nothing was sent.`, { submitted: false, cause: err });
   }

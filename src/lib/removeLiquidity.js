@@ -235,13 +235,19 @@ export async function resolveRemoveAttempt(connection, attempt, { readLpRaw, tim
 }
 
 // ---------- launch unlocking ----------
-// A launch unlocks only when (a) a withdrawal for this pool was VERIFIED on-chain and (b) the wallet's
+// A launch unlocks only when (a) a withdrawal for this pool was VERIFIED on-chain and burned the whole
+// withdrawable balance, and (b) the wallet's
 // total LP balance (every account) is independently read as zero. Partial withdrawals, unverified
 // attempts and an LP balance that can't be read never unlock. Reserves are irrelevant.
 export function canUnlockLaunch({ attempt, verifiedStatus, totalLpRaw }) {
   if (!attempt || attempt.status !== "verified") return false;
   if (verifiedStatus !== "verified" && verifiedStatus !== "emptied") return false;
   if (totalLpRaw === undefined || totalLpRaw === null) return false;
+  // The verified withdrawal must itself have burned the whole withdrawable balance. Otherwise a partial
+  // withdrawal followed by moving the remaining LP elsewhere would read as "zero LP" and unlock a
+  // launch although liquidity was never removed. (Records without the fields never unlock.)
+  if (attempt.burnRaw === undefined || attempt.lpBefore === undefined) return false;
+  if (BigInt(attempt.burnRaw) < BigInt(attempt.lpBefore)) return false;
   return BigInt(totalLpRaw) === 0n;
 }
 

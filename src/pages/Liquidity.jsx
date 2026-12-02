@@ -9,13 +9,15 @@ import LaunchCard from "../components/LaunchCard";
 import PoolPanel from "../components/PoolPanel";
 import { markLiquidityCreated, markLiquidityRemoved, useActiveLaunch } from "../lib/launch";
 import AddLiquidity from "../components/AddLiquidity";
+import { getUnresolvedAdd, resolveAddAttempt, updateAddAttempt } from "../lib/addLiquidity";
+import { LIQUIDITY_ATTEMPT_EVENTS } from "../lib/liquidityGuard";
+import { readTokenBalanceRaw } from "../lib/poolBalances";
 import RemoveLiquidity from "../components/RemoveLiquidity";
 import { deletePoolRecord, loadPoolRecords, markPoolRecord, savePoolRecord, verifyPool } from "../lib/pools";
 import { assertExpectedNetwork, clusterLabel } from "../lib/network";
 import { buildSubmittedRecord, isRecoveryRecord, mayRebuildAfter } from "../lib/poolRecovery";
 import { loadRaydium, prepareCreatePool, readLpAccounts, readMint } from "../lib/raydium";
 import {
-  REMOVE_ATTEMPTS_EVENT,
   canUnlockLaunch,
   getRemoveAttemptToShow,
   getUnresolvedRemove,
@@ -115,8 +117,10 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
 
   useEffect(() => {
     const bump = () => setAttemptTick((n) => n + 1);
-    window.addEventListener(REMOVE_ATTEMPTS_EVENT, bump);
-    return () => window.removeEventListener(REMOVE_ATTEMPTS_EVENT, bump);
+    for (const name of LIQUIDITY_ATTEMPT_EVENTS) window.addEventListener(name, bump);
+    return () => {
+      for (const name of LIQUIDITY_ATTEMPT_EVENTS) window.removeEventListener(name, bump);
+    };
   }, []);
 
   // After a refresh or an interrupted confirmation: ask the chain about any unresolved withdrawal once
@@ -135,6 +139,19 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
           if (!cancelled && settled.status !== saved.status) updateRemoveAttempt(owner, rec.poolId, { status: settled.status, pending: Boolean(settled.pending) });
         } catch (err) {
           console.warn("Couldn't settle the withdrawal attempt yet:", err);
+        }
+        // Same read-only check for an interrupted deposit, so the Remove/Add cross-guard can clear itself.
+        const savedAdd = getUnresolvedAdd(owner, rec.poolId);
+        if (!savedAdd) continue;
+        try {
+          const settled = await resolveAddAttempt(connection, savedAdd, {
+            readLpRaw: () => readTokenBalanceRaw(connection, publicKey, savedAdd.lpMint),
+          });
+          if (!cancelled && settled.status !== savedAdd.status) {
+            updateAddAttempt(owner, rec.poolId, { status: settled.status, ...(settled.received ? { received: String(settled.received) } : {}) });
+          }
+        } catch (err) {
+          console.warn("Couldn't settle the deposit attempt yet:", err);
         }
       }
     })();
@@ -277,6 +294,22 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       results.push("simple legacy transaction: signed OK");
     } catch (err) {
       results.push(`simple legacy transaction: FAILED (${err?.error?.code ?? err?.code ?? "?"} ${err?.error?.message || err?.message})`);
+    }
+    // Same test with a true V0 message (what Add/Remove Liquidity send). Signing only; never broadcast.
+    // If legacy passes and this fails with -32603, the wallet is rejecting the V0 format itself.
+    try {
+      const { blockhash } = await connection.getLatestBlockhash("confirmed");
+      const v0 = new VersionedTransaction(
+        new TransactionMessage({
+          payerKey: publicKey,
+          recentBlockhash: blockhash,
+          instructions: [SystemProgram.transfer({ fromPubkey: publicKey, toPubkey: publicKey, lamports: 1 })],
+        }).compileToV0Message()
+      );
+      await signTransaction(v0);
+      results.push("simple V0 transaction: signed OK");
+    } catch (err) {
+      results.push(`simple V0 transaction: FAILED (${err?.error?.code ?? err?.code ?? "?"} ${err?.error?.message || err?.message})`);
     }
     setDiag((prev) => ({ ...(prev || {}), walletSelfTest: results }));
     notify(results.join(" · "), results.some((r) => r.includes("FAILED")) ? "error" : "success");

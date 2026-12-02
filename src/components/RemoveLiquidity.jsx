@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CLUSTER, WSOL_MINT } from "../config";
 import { poolSides, sideLabel } from "../lib/addLiquidity";
+import { LIQUIDITY_ATTEMPT_EVENTS, otherFlowBlock } from "../lib/liquidityGuard";
 import { assertExpectedNetwork, clusterLabel } from "../lib/network";
 import { fetchPoolBalances } from "../lib/poolBalances";
 import { loadPoolState, prepareRemoveLiquidity, readLpAccounts } from "../lib/raydium";
 import {
-  REMOVE_ATTEMPTS_EVENT,
   REMOVE_SLIPPAGE_OPTIONS,
   burnForPercent,
   classifyRemoveError,
@@ -76,11 +76,17 @@ export default function RemoveLiquidity({
   const getRaydiumRef = useRef(getRaydium);
   getRaydiumRef.current = getRaydium;
 
-  const syncAttempt = useCallback(() => setAttempt(getRemoveAttemptToShow(wallet, poolId)), [wallet, poolId]);
+  const [crossBlock, setCrossBlock] = useState("");
+  const syncAttempt = useCallback(() => {
+    setAttempt(getRemoveAttemptToShow(wallet, poolId));
+    setCrossBlock(otherFlowBlock("withdrawal", wallet, poolId));
+  }, [wallet, poolId]);
   useEffect(() => {
     syncAttempt();
-    window.addEventListener(REMOVE_ATTEMPTS_EVENT, syncAttempt);
-    return () => window.removeEventListener(REMOVE_ATTEMPTS_EVENT, syncAttempt);
+    for (const name of LIQUIDITY_ATTEMPT_EVENTS) window.addEventListener(name, syncAttempt);
+    return () => {
+      for (const name of LIQUIDITY_ATTEMPT_EVENTS) window.removeEventListener(name, syncAttempt);
+    };
   }, [syncAttempt]);
 
   // Fresh pool state + LP accounts (the withdrawable amount is the ASSOCIATED account's balance only).
@@ -155,6 +161,8 @@ export default function RemoveLiquidity({
       if (unresolved) {
         throw new StageError("prepare", "An earlier withdrawal from this pool is still unresolved. Recheck it before withdrawing again.", { submitted: false });
       }
+      const blockedByDeposit = otherFlowBlock("withdrawal", wallet, poolId);
+      if (blockedByDeposit) throw new StageError("prepare", blockedByDeposit, { submitted: false });
       await assertExpectedNetwork(connection);
       setStage("Reading the pool and your LP account…");
       const raydium = await getRaydiumRef.current();
@@ -228,6 +236,8 @@ export default function RemoveLiquidity({
       if (isUnresolvedRemove(getRemoveAttemptToShow(wallet, poolId))) {
         throw new StageError("prepare", "An earlier withdrawal from this pool is still unresolved. Recheck it before withdrawing again.", { submitted: false });
       }
+      const blockedByDeposit = otherFlowBlock("withdrawal", wallet, poolId);
+      if (blockedByDeposit) throw new StageError("prepare", blockedByDeposit, { submitted: false });
       await assertExpectedNetwork(connection);
 
       // LP balance right before signing: the baseline for verification, and a hard ceiling on the burn.
@@ -314,7 +324,7 @@ export default function RemoveLiquidity({
 
   const plan = review?.plan;
   const reviewStale = review && Date.now() - review.builtAt > PLAN_MAX_AGE_MS;
-  const canReview = Boolean(percent) && live && withdrawable > 0n && !unresolved && !busy && !liveLoading;
+  const canReview = Boolean(percent) && live && withdrawable > 0n && !unresolved && !crossBlock && !busy && !liveLoading;
   const badge = attempt ? (attempt.status === "submitted" && attempt.pending ? "Pending, not confirmed" : STATUS_BADGE[attempt.status] || attempt.status) : "";
 
   return (
@@ -377,6 +387,15 @@ export default function RemoveLiquidity({
               {rawText(otherLp, lpDecimals)} LP is held in token account(s) other than your associated LP account. BALNEX only withdraws from the
               associated account, so that amount isn't included above.
             </p>
+          </div>
+        </div>
+      )}
+
+      {crossBlock && (
+        <div className="notice notice-error" role="status">
+          <div>
+            <strong>Another liquidity transaction is unresolved</strong>
+            <p>{crossBlock}</p>
           </div>
         </div>
       )}
@@ -537,7 +556,7 @@ export default function RemoveLiquidity({
 
             <button type="button" className="danger-button" disabled={!canReview} onClick={handleReview}>
               <span aria-hidden="true">⊖</span>{" "}
-              {busy ? stage || "Checking…" : unresolved ? "Recheck the earlier withdrawal first" : percent ? `Review: remove ${percent}%` : "Choose an amount"}
+              {busy ? stage || "Checking…" : unresolved ? "Recheck the earlier withdrawal first" : crossBlock ? "Recheck the deposit first" : percent ? `Review: remove ${percent}%` : "Choose an amount"}
             </button>
           </>
         )

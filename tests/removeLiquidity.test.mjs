@@ -175,14 +175,16 @@ t.ok("classify: no message mentions pool creation", ["signing", "prepare", "simu
 t.ok("classify: expired confirmation is uncertain", M.classifyRemoveError(SE("confirmation", "The transaction expired before the network confirmed it.", { submitted: true })).submittedUnknown === true);
 
 // ---------- launch unlocking ----------
-const verifiedAttempt = { status: "verified" };
+const verifiedAttempt = { status: "verified", burnRaw: "1000", lpBefore: "1000" }; // burned everything withdrawable
 t.ok("unlock: verified withdrawal + zero total LP -> unlock", M.canUnlockLaunch({ attempt: verifiedAttempt, verifiedStatus: "verified", totalLpRaw: 0n }));
 t.ok("unlock: pool reserves are irrelevant (non-empty pool still unlocks)", M.canUnlockLaunch({ attempt: verifiedAttempt, verifiedStatus: "verified", totalLpRaw: 0n }) && M.canUnlockLaunch({ attempt: verifiedAttempt, verifiedStatus: "emptied", totalLpRaw: 0n }));
 t.ok("partial withdrawal (LP remains) does NOT unlock", !M.canUnlockLaunch({ attempt: verifiedAttempt, verifiedStatus: "verified", totalLpRaw: 1n }));
 t.ok("LP left in another account keeps the launch locked", !M.canUnlockLaunch({ attempt: verifiedAttempt, verifiedStatus: "verified", totalLpRaw: 200n }));
-t.ok("unverified / failed / missing attempts never unlock", ["submitted", "confirmed", "failed", "expired"].every((status) => !M.canUnlockLaunch({ attempt: { status }, verifiedStatus: "verified", totalLpRaw: 0n })) && !M.canUnlockLaunch({ attempt: null, verifiedStatus: "verified", totalLpRaw: 0n }));
+t.ok("unverified / failed / missing attempts never unlock", ["submitted", "confirmed", "failed", "expired"].every((status) => !M.canUnlockLaunch({ attempt: { ...verifiedAttempt, status }, verifiedStatus: "verified", totalLpRaw: 0n })) && !M.canUnlockLaunch({ attempt: null, verifiedStatus: "verified", totalLpRaw: 0n }));
 t.ok("unreadable LP balance or pool status never unlocks", !M.canUnlockLaunch({ attempt: verifiedAttempt, verifiedStatus: "verified", totalLpRaw: undefined }) && !M.canUnlockLaunch({ attempt: verifiedAttempt, verifiedStatus: "error", totalLpRaw: 0n }));
-t.ok("unlock works from persisted state after a refresh", (() => { reset(); M.saveRemoveAttempt({ ...M.buildRemoveAttempt({ ...fields(), signature: "S", blockhash: "B" }), status: "verified" }); return M.canUnlockLaunch({ attempt: M.getRemoveAttemptToShow(WALLET, "POOL1"), verifiedStatus: "verified", totalLpRaw: 0n }); })());
+t.ok("partial verified withdrawal + remaining LP moved away (total 0) does NOT unlock", !M.canUnlockLaunch({ attempt: { status: "verified", burnRaw: "500", lpBefore: "1000" }, verifiedStatus: "verified", totalLpRaw: 0n }));
+t.ok("records without burn/lpBefore never unlock", !M.canUnlockLaunch({ attempt: { status: "verified" }, verifiedStatus: "verified", totalLpRaw: 0n }));
+t.ok("unlock works from persisted state after a refresh", (() => { reset(); M.saveRemoveAttempt({ ...M.buildRemoveAttempt({ ...fields({ percent: "100", plan: { ...rplan, burnRaw: 1000n } }), signature: "S", blockhash: "B" }), status: "verified" }); return M.canUnlockLaunch({ attempt: M.getRemoveAttemptToShow(WALLET, "POOL1"), verifiedStatus: "verified", totalLpRaw: 0n }); })());
 
 // ---------- prepareRemoveLiquidity (fake Raydium; the real code runs) ----------
 globalThis.__A = A;
@@ -244,7 +246,7 @@ const prep = (ray, o = {}) => RAY.prepareRemoveLiquidity(ray, { poolId: "POOL1",
 const prepFails = async (ray, o) => { try { await prep(ray, o); return null; } catch (e) { return e; } };
 
 { const ray = fakeRaydium(); const r = await prep(ray);
-  t.ok("LP refresh: wallet token accounts are force-refreshed BEFORE the pool is read and the tx is built", ray.calls.order.join() === "refresh,readPool,build" && ray.calls.refreshCfg?.forceUpdate === true);
+  t.ok("LP refresh: wallet token accounts are force-refreshed BEFORE the pool is read and the tx is built", ray.calls.order.join() === "refresh,readPool,build" && ray.calls.refreshCfg?.forceUpdate === true && ray.calls.refreshCfg?.commitment === "confirmed");
   t.ok("fresh state: the pool is read from the chain at prepare time", ray.calls.reads === 1 && r.plan.reserveA === POOL.baseReserve);
   t.ok("associated account: the burn is a % of the ASSOCIATED balance", r.lpView.ata === "ATA_WALLET" && r.plan.burnRaw === 500_000_000n && r.plan.lpWithdrawableRaw === 1_000_000_000n);
   t.ok("amounts: exact estimates and slippage minimums from the pool's reserves", r.plan.estARaw === 500_000_000n && r.plan.minARaw === 495_000_000n && r.plan.minBRaw === 24_750_000n);
@@ -279,5 +281,21 @@ const prepFails = async (ray, o) => { try { await prep(ray, o); return null; } c
   t.ok("no stale data: a second prepare uses the pool's NEW reserves", r2.plan.reserveA === POOL.baseReserve * 2n && r2.plan.estARaw === 1_000_000_000n && ray.calls.reads === 2); }
 { const ray = fakeRaydium(); const v = await RAY.readLpAccounts(ray.connection, OWNER, "LPMINT");
   t.ok("readLpAccounts: associated address derived, balance split reported", v.ata === "ATA_WALLET" && v.withdrawableRaw === 1_000_000_000n && v.otherRaw === 0n); }
+
+// ---------- cross-flow guard (deposit vs withdrawal) ----------
+const G = await loadSrc("lib/liquidityGuard.js", `const ADD_ATTEMPTS_EVENT=globalThis.__A.ADD_ATTEMPTS_EVENT,getUnresolvedAdd=globalThis.__A.getUnresolvedAdd,REMOVE_ATTEMPTS_EVENT=globalThis.__M.REMOVE_ATTEMPTS_EVENT,getUnresolvedRemove=globalThis.__M.getUnresolvedRemove;`);
+const addFields = () => ({ wallet: WALLET, poolId: "POOL1", lpMint: "LPMINT", plan: { baseIn: true, inputRaw: 1n, otherRaw: 1n, capInRaw: 1n, capOtherRaw: 1n, lpRaw: 1n }, labels: { a: "BLX", b: "SOL" }, lpBefore: 100n, slippage: 1 });
+{ reset();
+  t.ok("guard: nothing pending -> neither flow blocked", G.otherFlowBlock("deposit", WALLET, "POOL1") === "" && G.otherFlowBlock("withdrawal", WALLET, "POOL1") === "");
+  M.saveRemoveAttempt(M.buildRemoveAttempt({ ...fields(), signature: "R1", blockhash: "B" }));
+  t.ok("guard: unresolved withdrawal blocks a deposit into the same pool", /withdrawal/.test(G.otherFlowBlock("deposit", WALLET, "POOL1")));
+  t.ok("guard: ...but not a different pool, and not the withdrawal flow itself", G.otherFlowBlock("deposit", WALLET, "POOL2") === "" && G.otherFlowBlock("withdrawal", WALLET, "POOL1") === "");
+  M.updateRemoveAttempt(WALLET, "POOL1", { status: "failed" });
+  t.ok("guard: a definitely-failed withdrawal no longer blocks", G.otherFlowBlock("deposit", WALLET, "POOL1") === "");
+  A.saveAddAttempt(A.buildAddAttempt({ ...addFields(), signature: "A1", blockhash: "B" }));
+  t.ok("guard: unresolved deposit blocks a withdrawal from the same pool", /deposit/.test(G.otherFlowBlock("withdrawal", WALLET, "POOL1")));
+  A.updateAddAttempt(WALLET, "POOL1", { status: "verified" });
+  t.ok("guard: a verified deposit no longer blocks", G.otherFlowBlock("withdrawal", WALLET, "POOL1") === "");
+  t.ok("guard: both events are exported for UI listeners", G.LIQUIDITY_ATTEMPT_EVENTS.length === 2); }
 
 process.exit(t.done("removeLiquidity (mocked)") ? 1 : 0);
