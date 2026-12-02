@@ -30,7 +30,7 @@ function CopyRow({ label, value, href }) {
 
 // Verified pool details. Everything shown here comes from the chain check in lib/pools,
 // except the initial deposit amounts, which come from the confirmed creation record.
-export default function PoolPanel({ record, verified, onRemove, onForget, onRecheck }) {
+export default function PoolPanel({ record, verified, onAdd, onRemove, onForget, onRecheck }) {
   const label = record.symbol ? `$${record.symbol}` : shorten(record.mint, 4, 4);
 
   if (verified?.status === "emptied" || (verified?.status === "verified" && record.removedAt && verified.lpRaw === 0n)) {
@@ -142,6 +142,11 @@ export default function PoolPanel({ record, verified, onRemove, onForget, onRech
       <CopyRow label="Pool address" value={record.poolId} href={explorerAddress(record.poolId)} />
       {record.signature && <CopyRow label="Creation tx" value={record.signature} href={explorerTx(record.signature)} />}
 
+      {onAdd && (
+        <button type="button" className="secondary-button" onClick={onAdd}>
+          <span aria-hidden="true">⊕</span> Add Liquidity
+        </button>
+      )}
       <button type="button" className="danger-button" onClick={onRemove}>
         <span aria-hidden="true">⊖</span> Remove Liquidity
       </button>

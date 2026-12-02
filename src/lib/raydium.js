@@ -10,6 +10,7 @@ import { getMint, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-to
 import BN from "bn.js";
 import { CLUSTER, WSOL_MINT } from "../config";
 import { StageError } from "./txRunner";
+import { addSlippageBps, checkPlanAgainstTransaction, computePair, withCap } from "./addLiquidity";
 
 let cached = { key: "", promise: null };
 
@@ -210,15 +211,98 @@ export async function fetchPool(raydium, poolId) {
   return data;
 }
 
-export async function prepareAddLiquidity(raydium, { poolInfo, poolKeys, amountRaw, baseIn, slippagePercent }) {
-  const sdk = await import("@raydium-io/raydium-sdk-v2");
+// Reads a pool's live state for the add-liquidity flow: validates that the address is a Raydium
+// CPMM pool on THIS network (owned by the cluster's CPMM program), then returns the SDK pool data
+// plus exact raw reserves/supply (BigInt) straight from the pool account.
+export async function loadPoolState(raydium, connection, poolId, injectedSdk) {
+  const sdk = injectedSdk || (await import("@raydium-io/raydium-sdk-v2"));
+  const programId =
+    CLUSTER === "devnet" ? sdk.DEVNET_PROGRAM_ID.CREATE_CPMM_POOL_PROGRAM : sdk.CREATE_CPMM_POOL_PROGRAM;
+
+  let key;
   try {
-    return await raydium.cpmm.addLiquidity({
+    key = new PublicKey(poolId);
+  } catch {
+    throw new StageError("prepare", "That isn't a valid pool address.", { submitted: false });
+  }
+  const account = await connection.getAccountInfo(key, "confirmed");
+  if (!account) {
+    throw new StageError("prepare", `No pool exists at that address on Solana ${CLUSTER}.`, { submitted: false });
+  }
+  if (!account.owner.equals(programId)) {
+    throw new StageError("prepare", `That address isn't a Raydium CPMM pool on Solana ${CLUSTER}.`, { submitted: false });
+  }
+
+  const data = await fetchPool(raydium, poolId);
+  const { rpcData } = data;
+  return {
+    ...data,
+    programId: programId.toBase58(),
+    reserveA: BigInt(rpcData.baseReserve.toString()),
+    reserveB: BigInt(rpcData.quoteReserve.toString()),
+    lpSupply: BigInt(rpcData.lpAmount.toString()),
+  };
+}
+
+// Builds (does not send) the add-liquidity transaction from the pool's LIVE state.
+//
+// The typed amount is fixed and the other side comes from the pool ratio (computePair, exact BigInt).
+// The SDK's default path mints (1 - slippage) x LP, which would deposit less than the user typed, so
+// the amounts are passed in as `computeResult` instead: exact LP for the typed amount, and a
+// slippage CEILING on both token amounts (the program only takes what the LP amount actually needs).
+// The deposit instruction is then decoded from the built transaction and compared with the plan.
+export async function prepareAddLiquidity(raydium, { poolId, inputRaw, baseIn, slippagePercent, sdk: injectedSdk }) {
+  const sdk = injectedSdk || (await import("@raydium-io/raydium-sdk-v2"));
+
+  let state;
+  try {
+    state = await loadPoolState(raydium, raydium.connection, poolId, sdk);
+  } catch (err) {
+    if (err instanceof StageError) throw err;
+    throw new StageError("prepare", `Couldn't read the pool right now: ${err?.message || err}`, { submitted: false, cause: err });
+  }
+  const { poolInfo, poolKeys } = state;
+
+  if (poolInfo.mintA.extensions?.feeConfig || poolInfo.mintB.extensions?.feeConfig) {
+    throw new StageError(
+      "prepare",
+      "This pool has a token with a transfer fee (Token-2022). BALNEX can't calculate those deposits exactly yet, so it won't build one.",
+      { submitted: false }
+    );
+  }
+
+  const pair = computePair({ reserveA: state.reserveA, reserveB: state.reserveB, lpSupply: state.lpSupply, inputRaw, baseIn });
+  if (!pair.ok) throw new StageError("prepare", pair.error, { submitted: false });
+
+  const bps = addSlippageBps(slippagePercent);
+  const plan = {
+    baseIn,
+    inputRaw: pair.inputRaw,
+    otherRaw: pair.otherRaw,
+    lpRaw: pair.lpRaw,
+    capInRaw: withCap(pair.inputRaw, bps),
+    capOtherRaw: withCap(pair.otherRaw, bps),
+    slippageBps: bps,
+    reserveA: state.reserveA,
+    reserveB: state.reserveB,
+    lpSupply: state.lpSupply,
+  };
+
+  const BNCtor = injectedSdk?.BN || BN;
+  let built;
+  try {
+    built = await raydium.cpmm.addLiquidity({
       poolInfo,
       poolKeys,
-      inputAmount: new BN(amountRaw.toString()),
+      inputAmount: new BNCtor(plan.capInRaw.toString()),
       baseIn,
-      slippage: new sdk.Percent(Math.round(slippagePercent * 100), 10000),
+      slippage: new sdk.Percent(bps, 10000),
+      computeResult: {
+        inputAmountFee: { amount: new BNCtor(plan.capInRaw.toString()), fee: undefined, expirationTime: undefined },
+        anotherAmount: { amount: new BNCtor(plan.capOtherRaw.toString()), fee: undefined, expirationTime: undefined },
+        maxAnotherAmount: { amount: new BNCtor(plan.capOtherRaw.toString()), fee: undefined, expirationTime: undefined },
+        liquidity: new BNCtor(plan.lpRaw.toString()),
+      },
       txVersion: sdk.TxVersion.V0,
     });
   } catch (err) {
@@ -227,6 +311,15 @@ export async function prepareAddLiquidity(raydium, { poolInfo, poolKeys, amountR
       cause: err,
     });
   }
+
+  const mismatches = built?.transaction ? checkPlanAgainstTransaction(built.transaction, state.programId, plan) : ["Raydium returned no transaction."];
+  if (mismatches.length) {
+    throw new StageError("prepare", `The built transaction doesn't match the preview, so it won't be sent. ${mismatches.join(" ")}`, {
+      submitted: false,
+    });
+  }
+
+  return { built, plan, state, programId: state.programId };
 }
 
 export async function prepareRemoveLiquidity(raydium, { poolInfo, poolKeys, lpRaw, slippagePercent }) {

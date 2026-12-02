@@ -8,6 +8,7 @@ import Diagnostics from "../components/Diagnostics";
 import LaunchCard from "../components/LaunchCard";
 import PoolPanel from "../components/PoolPanel";
 import { markLiquidityCreated, markLiquidityRemoved, useActiveLaunch } from "../lib/launch";
+import AddLiquidity from "../components/AddLiquidity";
 import RemoveLiquidity from "../components/RemoveLiquidity";
 import { deletePoolRecord, loadPoolRecords, markPoolRecord, savePoolRecord, verifyPool } from "../lib/pools";
 import { assertExpectedNetwork, clusterLabel } from "../lib/network";
@@ -67,6 +68,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   );
   const [verifiedMap, setVerifiedMap] = useState({});
   const [managing, setManaging] = useState("");
+  const [adding, setAdding] = useState("");
   const [showCreate, setShowCreate] = useState(false);
   const verifyRun = useRef(0);
   const launch = useActiveLaunch(owner);
@@ -135,6 +137,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     const run = ++verifyRun.current;
     setVerifiedMap({});
     setManaging("");
+    setAdding("");
     if (!publicKey) return undefined;
 
     (async () => {
@@ -507,7 +510,11 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
 
   const managingRecord = records.find((r) => r.poolId === managing);
   const managingVerified = managingRecord ? verifiedMap[managingRecord.poolId] : null;
-  const showForm = records.length === 0 || showCreate;
+  const fundablePools = records
+    .map((record) => ({ record, verified: verifiedMap[record.poolId] }))
+    .filter((entry) => entry.verified?.status === "verified");
+  const addingActive = Boolean(adding) && fundablePools.length > 0;
+  const showForm = (records.length === 0 || showCreate) && !addingActive;
 
   return (
     <section className="panel">
@@ -586,7 +593,23 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
 
       {records.length > 0 && (
         <div className="guided-step">
-          {managingRecord && managingVerified?.status === "verified" ? (
+          {addingActive ? (
+            <AddLiquidity
+              pools={fundablePools}
+              initialPoolId={adding}
+              connection={connection}
+              publicKey={publicKey}
+              getRaydium={getRaydium}
+              signTransaction={signTransaction}
+              sendTransaction={sendTransaction}
+              notify={notify}
+              onBack={() => setAdding("")}
+              onChanged={async (poolId) => {
+                const rec = records.find((r) => r.poolId === poolId);
+                if (rec) await refreshPool(rec);
+              }}
+            />
+          ) : managingRecord && managingVerified?.status === "verified" ? (
             <RemoveLiquidity
               record={managingRecord}
               verified={managingVerified}
@@ -607,6 +630,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                   key={record.poolId}
                   record={record}
                   verified={verified}
+                  onAdd={verified?.status === "verified" ? () => setAdding(record.poolId) : undefined}
                   onRemove={() => setManaging(record.poolId)}
                   onForget={() => forget(record)}
                   onRecheck={() => refreshPool(record)}
@@ -615,7 +639,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
             })
           )}
 
-          {!managingRecord && (
+          {!managingRecord && !addingActive && (
             <button type="button" className="secondary-button" onClick={() => setShowCreate((v) => !v)}>
               {showCreate ? "Hide pool creation" : "Launch another pool"}
             </button>
