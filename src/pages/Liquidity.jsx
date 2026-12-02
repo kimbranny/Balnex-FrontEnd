@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { useConnectSheet } from "../components/WalletSheet";
 import { PublicKey } from "@solana/web3.js";
+import { describeTransaction } from "../lib/txDiagnostics";
 import { runWalletSelfTest } from "../lib/walletSelfTest";
 import { useToast } from "../components/Toast";
 import { CLUSTER, WSOL_MINT } from "../config";
@@ -286,7 +287,9 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     setSelfTestBusy(true);
     setSelfTest(null);
     try {
-      setSelfTest(await runWalletSelfTest({ connection, publicKey, signTransaction, cluster: CLUSTER }));
+      // The Raydium SDK's own default Devnet lookup table (hardcoded in the SDK); only meaningful on Devnet.
+      const lookupTable = CLUSTER === "devnet" ? new PublicKey("EFhMuDw1PKEuckuFRW9PavNfTH4LKP5uKHgyXDmWpFCq") : undefined;
+      setSelfTest(await runWalletSelfTest({ connection, publicKey, signTransaction, cluster: CLUSTER, lookupTable }));
     } finally {
       setSelfTestBusy(false);
     }
@@ -362,6 +365,13 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       if (err instanceof StageError) err.details = { ...err.details, inspection };
       throw err;
     }
+    // Diagnostic only (never blocks, never throws): decoded instructions, lookup-table state and the RPC's
+    // fee estimate, kept with the inspection so a wallet failure can be analysed from "Technical details".
+    inspection.detail = await describeTransaction(connection, tx, {
+      expectedProgramId: prepared.programId,
+      expected: { mint: selected.mint, tokenRaw, solRaw, poolId: prepared.poolId, lpMint: prepared.lpMint },
+    });
+
     let networkFee = 5000;
     try {
       const fee = await connection.getFeeForMessage(messageOf(tx), "confirmed");
@@ -865,8 +875,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       <details className="diagnostics">
         <summary>Wallet signing test (diagnostic, sends nothing)</summary>
         <p className="muted">
-          Asks your wallet to sign two harmless 1-lamport self-transfers on {clusterLabel(CLUSTER)}, one legacy and one V0. They are never
-          broadcast. You will see up to two approval prompts and no fee is charged.
+          Asks your wallet to sign two harmless 1-lamport self-transfers on {clusterLabel(CLUSTER)}, one legacy and one V0, plus a third V0 that uses
+          Raydium's Devnet lookup table. They are never broadcast. You will see up to three approval prompts and no fee is charged.
         </p>
         <button type="button" className="secondary-button compact" disabled={selfTestBusy || busy} onClick={handleWalletSelfTest}>
           {selfTestBusy ? "Waiting for your wallet…" : "Run wallet signing test"}
