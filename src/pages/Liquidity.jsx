@@ -11,6 +11,7 @@ import LaunchCard from "../components/LaunchCard";
 import PoolPanel from "../components/PoolPanel";
 import { markLiquidityCreated, markLiquidityRemoved, useActiveLaunch } from "../lib/launch";
 import AddLiquidity from "../components/AddLiquidity";
+import PoolFinder from "../components/PoolFinder";
 import { getUnresolvedAdd, resolveAddAttempt, updateAddAttempt } from "../lib/addLiquidity";
 import { LIQUIDITY_ATTEMPT_EVENTS } from "../lib/liquidityGuard";
 import { readTokenBalanceRaw } from "../lib/poolBalances";
@@ -96,6 +97,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     const rec = records.find((r) => r.mint === launch.mint);
     const v = rec ? verifiedMap[rec.poolId] : null;
     if (!rec || !v) return;
+    // A pool found by on-chain discovery only counts for this launch if this wallet created it.
+    if (rec.discovered && rec.poolCreator !== rec.owner) return;
     if (launch.status === "launch_pending" && v.status === "verified") {
       markLiquidityCreated(launch.wallet, launch.mint, {
         poolId: rec.poolId,
@@ -871,6 +874,17 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
           )}
         </div>
       )}
+
+      <PoolFinder
+        connection={connection}
+        publicKey={publicKey}
+        records={records}
+        onAdopt={(record) => {
+          savePoolRecord(record);
+          setRecordsVersion((n) => n + 1);
+          notify("Pool saved. It is checked on-chain again before you can add or remove liquidity.", "success");
+        }}
+      />
 
       <details className="diagnostics">
         <summary>Wallet signing test (diagnostic, sends nothing)</summary>

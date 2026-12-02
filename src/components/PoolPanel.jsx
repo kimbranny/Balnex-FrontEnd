@@ -120,14 +120,18 @@ export default function PoolPanel({ record, verified, onAdd, onRemove, onForget,
       </div>
 
       <dl className="pool-grid">
-        <div>
-          <dt>Initial token liquidity</dt>
-          <dd>{record.tokenDeposited}</dd>
-        </div>
-        <div>
-          <dt>Initial SOL liquidity</dt>
-          <dd>{fromRawUnits(BigInt(record.solDeposited), 9)} SOL</dd>
-        </div>
+        {record.tokenDeposited !== undefined && record.solDeposited !== undefined && (
+          <>
+            <div>
+              <dt>Initial token liquidity</dt>
+              <dd>{record.tokenDeposited}</dd>
+            </div>
+            <div>
+              <dt>Initial SOL liquidity</dt>
+              <dd>{fromRawUnits(BigInt(record.solDeposited), 9)} SOL</dd>
+            </div>
+          </>
+        )}
         <div>
           <dt>Your LP position</dt>
           <dd>
