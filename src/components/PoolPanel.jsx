@@ -96,6 +96,9 @@ export default function PoolPanel({ record, verified, onAdd, onRemove, onForget,
   }
 
   const hasLp = verified.lpRaw > 0n;
+  const withdrawable = verified.lpWithdrawableRaw ?? verified.lpRaw;
+  const otherLp = verified.lpOtherRaw ?? 0n;
+  const canWithdraw = withdrawable > 0n;
   const share = verified.lpSupply > 0n ? (Number(verified.lpRaw) / Number(verified.lpSupply)) * 100 : 0;
 
   return (
@@ -147,10 +150,21 @@ export default function PoolPanel({ record, verified, onAdd, onRemove, onForget,
           <span aria-hidden="true">⊕</span> Add Liquidity
         </button>
       )}
-      <button type="button" className="danger-button" onClick={onRemove}>
+      {/* Withdrawable = the associated LP account only. Older verification results carry no split. */}
+      <button type="button" className="danger-button" onClick={onRemove} disabled={!canWithdraw}>
         <span aria-hidden="true">⊖</span> Remove Liquidity
       </button>
       {!hasLp && <small className="helper">This wallet holds no LP tokens for this pool, so there's nothing to withdraw.</small>}
+      {hasLp && !canWithdraw && (
+        <small className="helper">
+          Your LP tokens aren't in your associated LP account, so BALNEX can't withdraw them from here. Move them to your associated account first.
+        </small>
+      )}
+      {canWithdraw && otherLp > 0n && (
+        <small className="helper">
+          {fromRawUnits(otherLp, verified.lpDecimals)} more LP is held in other token accounts and isn't counted as withdrawable here.
+        </small>
+      )}
     </div>
   );
 }

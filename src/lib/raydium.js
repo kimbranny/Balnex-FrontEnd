@@ -6,11 +6,12 @@
 // The SDK only BUILDS the transaction here. Signing, sending, confirming and
 // verifying are done by ./txRunner so every failure reports the exact stage.
 import { PublicKey } from "@solana/web3.js";
-import { getMint, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { getAssociatedTokenAddressSync, getMint, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import BN from "bn.js";
 import { CLUSTER, WSOL_MINT } from "../config";
 import { StageError } from "./txRunner";
 import { addSlippageBps, checkPlanAgainstTransaction, computePair, withCap } from "./addLiquidity";
+import { burnForPercent, checkWithdrawAgainstTransaction, computeWithdraw, lpAccountView, removeSlippageBps } from "./removeLiquidity";
 
 let cached = { key: "", promise: null };
 
@@ -288,6 +289,10 @@ export async function prepareAddLiquidity(raydium, { poolId, inputRaw, baseIn, s
     lpSupply: state.lpSupply,
   };
 
+  // The SDK looks up the LP and token accounts in a cached wallet token-account list (up to 3 minutes
+  // old). Refresh it so an account created moments ago isn't treated as missing.
+  await refreshWalletTokenAccounts(raydium, { optional: true });
+
   const BNCtor = injectedSdk?.BN || BN;
   let built;
   try {
@@ -322,20 +327,94 @@ export async function prepareAddLiquidity(raydium, { poolId, inputRaw, baseIn, s
   return { built, plan, state, programId: state.programId };
 }
 
-export async function prepareRemoveLiquidity(raydium, { poolInfo, poolKeys, lpRaw, slippagePercent }) {
-  const sdk = await import("@raydium-io/raydium-sdk-v2");
+// Forces the SDK to re-read the wallet's token accounts. Verified in the SDK source (Account class):
+// fetchWalletTokenAccounts({ forceUpdate: true }) bypasses its cache. The SDK's own lookups
+// (getCreatedTokenAccount / getOrCreateTokenAccount) use that cache, so this runs right before building.
+export async function refreshWalletTokenAccounts(raydium, { optional = false } = {}) {
+  const fetcher = raydium?.account?.fetchWalletTokenAccounts;
+  if (typeof fetcher !== "function") {
+    if (optional) return;
+    throw new StageError("prepare", "Couldn't refresh your token accounts, so the withdrawal wasn't built. Nothing was sent.", { submitted: false });
+  }
   try {
-    return await raydium.cpmm.withdrawLiquidity({
+    await raydium.account.fetchWalletTokenAccounts({ forceUpdate: true });
+  } catch (err) {
+    throw new StageError("prepare", `Couldn't refresh your token accounts: ${err?.message || err}. Nothing was sent.`, { submitted: false, cause: err });
+  }
+}
+
+// The wallet's LP position for a pool: its ASSOCIATED LP account (the only one the SDK withdraws
+// from) and any LP held in other accounts. Reads the chain; throws on RPC errors.
+export async function readLpAccounts(connection, owner, lpMintAddress) {
+  const lpMint = new PublicKey(lpMintAddress);
+  const ata = getAssociatedTokenAddressSync(lpMint, owner);
+  const response = await connection.getParsedTokenAccountsByOwner(owner, { mint: lpMint }, "confirmed");
+  return lpAccountView(
+    response.value.map(({ pubkey, account }) => ({ address: pubkey.toBase58(), amountRaw: account.data.parsed.info.tokenAmount.amount })),
+    ata.toBase58()
+  );
+}
+
+// Builds (does not send) a withdrawal from FRESH state: token accounts force-refreshed, the pool
+// re-read from the chain, the withdrawable LP taken from the associated LP account. Amounts come from
+// the pool's real reserves (exact BigInt). The built transaction's withdraw instruction is decoded and
+// compared with the plan; any disagreement stops here, before the wallet is involved.
+export async function prepareRemoveLiquidity(raydium, { poolId, owner, percent, slippagePercent, sdk: injectedSdk }) {
+  const sdk = injectedSdk || (await import("@raydium-io/raydium-sdk-v2"));
+
+  await refreshWalletTokenAccounts(raydium);
+
+  let state;
+  try {
+    state = await loadPoolState(raydium, raydium.connection, poolId, sdk);
+  } catch (err) {
+    if (err instanceof StageError) throw err;
+    throw new StageError("prepare", `Couldn't read the pool right now: ${err?.message || err}`, { submitted: false, cause: err });
+  }
+  const { poolInfo, poolKeys } = state;
+
+  if (poolInfo.mintA.extensions?.feeConfig || poolInfo.mintB.extensions?.feeConfig) {
+    throw new StageError("prepare", "This pool has a token with a transfer fee (Token-2022). BALNEX can't calculate those withdrawals exactly yet, so it won't build one.", { submitted: false });
+  }
+
+  let lpView;
+  try {
+    lpView = await readLpAccounts(raydium.connection, owner, poolInfo.lpMint.address);
+  } catch (err) {
+    throw new StageError("prepare", `Couldn't read your LP balance: ${err?.message || err}. Nothing was sent.`, { submitted: false, cause: err });
+  }
+  if (lpView.withdrawableRaw <= 0n) {
+    throw new StageError("prepare", lpView.otherRaw > 0n
+      ? "Your LP tokens aren't in your associated LP account, so BALNEX can't withdraw them from here."
+      : "Your wallet holds no LP tokens for this pool.", { submitted: false });
+  }
+
+  const burnRaw = burnForPercent(lpView.withdrawableRaw, percent);
+  const bps = removeSlippageBps(slippagePercent);
+  const calc = computeWithdraw({ baseReserve: state.reserveA, quoteReserve: state.reserveB, lpSupply: state.lpSupply, burnRaw, bps });
+  if (!calc.ok) throw new StageError("prepare", calc.error, { submitted: false });
+  if (calc.estARaw === 0n && calc.estBRaw === 0n) {
+    throw new StageError("prepare", "This amount is too small to return any tokens.", { submitted: false });
+  }
+  const plan = { ...calc, percent: Number(percent), reserveA: state.reserveA, reserveB: state.reserveB, lpSupply: state.lpSupply, lpWithdrawableRaw: lpView.withdrawableRaw };
+
+  let built;
+  try {
+    built = await raydium.cpmm.withdrawLiquidity({
       poolInfo,
       poolKeys,
-      lpAmount: new BN(lpRaw.toString()),
-      slippage: new sdk.Percent(Math.round(slippagePercent * 100), 10000),
+      lpAmount: new BN(plan.burnRaw.toString()),
+      slippage: new sdk.Percent(bps, 10000),
       txVersion: sdk.TxVersion.V0,
     });
   } catch (err) {
-    throw new StageError("prepare", `Raydium couldn't build the remove-liquidity transaction: ${err?.message || err}`, {
-      submitted: false,
-      cause: err,
-    });
+    throw new StageError("prepare", `Raydium couldn't build the remove-liquidity transaction: ${err?.message || err}`, { submitted: false, cause: err });
   }
+
+  const mismatches = built?.transaction ? checkWithdrawAgainstTransaction(built.transaction, state.programId, plan) : ["Raydium returned no transaction."];
+  if (mismatches.length) {
+    throw new StageError("prepare", `The built transaction doesn't match the preview, so it won't be sent. ${mismatches.join(" ")} (The pool may have just changed; review again.)`, { submitted: false });
+  }
+
+  return { built, plan, state, lpView, programId: state.programId };
 }

@@ -13,7 +13,15 @@ import RemoveLiquidity from "../components/RemoveLiquidity";
 import { deletePoolRecord, loadPoolRecords, markPoolRecord, savePoolRecord, verifyPool } from "../lib/pools";
 import { assertExpectedNetwork, clusterLabel } from "../lib/network";
 import { buildSubmittedRecord, isRecoveryRecord, mayRebuildAfter } from "../lib/poolRecovery";
-import { loadRaydium, prepareCreatePool, readMint } from "../lib/raydium";
+import { loadRaydium, prepareCreatePool, readLpAccounts, readMint } from "../lib/raydium";
+import {
+  REMOVE_ATTEMPTS_EVENT,
+  canUnlockLaunch,
+  getRemoveAttemptToShow,
+  getUnresolvedRemove,
+  resolveRemoveAttempt,
+  updateRemoveAttempt,
+} from "../lib/removeLiquidity";
 import {
   StageError,
   inspectTransaction,
@@ -69,6 +77,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   const [verifiedMap, setVerifiedMap] = useState({});
   const [managing, setManaging] = useState("");
   const [adding, setAdding] = useState("");
+  const [attemptTick, setAttemptTick] = useState(0); // bumps when a withdrawal record changes
   const [showCreate, setShowCreate] = useState(false);
   const verifyRun = useRef(0);
   const launch = useActiveLaunch(owner);
@@ -91,8 +100,48 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       });
     } else if (launch.status === "liquidity_created" && v.status === "emptied") {
       markLiquidityRemoved(launch.wallet, launch.mint, null, { reason: "pool_emptied_on_chain" });
+    } else if (launch.status === "liquidity_created") {
+      // Works after a refresh too: a withdrawal VERIFIED on-chain (persisted record) plus a freshly read
+      // zero LP balance across all of the wallet's accounts. Partial withdrawals leave LP > 0 and never unlock.
+      const attempt = getRemoveAttemptToShow(launch.wallet, rec.poolId);
+      if (canUnlockLaunch({ attempt, verifiedStatus: v.status, totalLpRaw: v.lpRaw })) {
+        if (markLiquidityRemoved(launch.wallet, launch.mint, attempt.signature, { poolId: rec.poolId, reason: "withdrawal_verified" })) {
+          savePoolRecord({ ...rec, removalSignature: attempt.signature, removedAt: Date.now() });
+          setRecordsVersion((n) => n + 1);
+        }
+      }
     }
-  }, [launch, records, verifiedMap]);
+  }, [launch, records, verifiedMap, attemptTick]);
+
+  useEffect(() => {
+    const bump = () => setAttemptTick((n) => n + 1);
+    window.addEventListener(REMOVE_ATTEMPTS_EVENT, bump);
+    return () => window.removeEventListener(REMOVE_ATTEMPTS_EVENT, bump);
+  }, []);
+
+  // After a refresh or an interrupted confirmation: ask the chain about any unresolved withdrawal once
+  // (read-only). It never sends anything and never concludes failure from a lookup error.
+  useEffect(() => {
+    if (!publicKey) return undefined;
+    let cancelled = false;
+    (async () => {
+      for (const rec of records) {
+        const saved = getUnresolvedRemove(owner, rec.poolId);
+        if (!saved) continue;
+        try {
+          const settled = await resolveRemoveAttempt(connection, saved, {
+            readLpRaw: async () => (await readLpAccounts(connection, publicKey, saved.lpMint)).withdrawableRaw,
+          });
+          if (!cancelled && settled.status !== saved.status) updateRemoveAttempt(owner, rec.poolId, { status: settled.status, pending: Boolean(settled.pending) });
+        } catch (err) {
+          console.warn("Couldn't settle the withdrawal attempt yet:", err);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [owner, records, connection, publicKey]);
 
   const usable = useMemo(
     () => walletTokens.tokens.filter((token) => token.raw > 0n && token.mint !== WSOL_MINT),
@@ -176,7 +225,12 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   // the lock because liquidity is still in the pool.
   async function handleWithdrawn(record, signature) {
     const result = await refreshPool(record);
-    const closed = (result.status === "verified" || result.status === "emptied") && result.lpRaw === 0n;
+    // Unlock only on a verified withdrawal record AND an independently read zero LP balance.
+    const closed = canUnlockLaunch({
+      attempt: getRemoveAttemptToShow(record.owner, record.poolId),
+      verifiedStatus: result.status,
+      totalLpRaw: result.lpRaw,
+    });
     if (!closed) {
       notify("Withdrawal confirmed. Some liquidity remains, so your launch stays active until all of it is removed.", "info");
       return;

@@ -5,9 +5,11 @@
 // transaction, reserves, and the connected wallet's LP balance) before the UI unlocks
 // anything for it.
 import { PublicKey } from "@solana/web3.js";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { CLUSTER, WSOL_MINT } from "../config";
 import { fetchPool } from "./raydium";
 import { RECOVERY_SUBMITTED, classifySubmission, describeSubmission } from "./poolRecovery";
+import { lpAccountView } from "./removeLiquidity";
 
 const KEY = `balnex:pools:v1:${CLUSTER}`;
 
@@ -140,8 +142,17 @@ export async function verifyPool({ connection, getRaydium, record, owner }) {
       0n
     );
 
+    // Only the associated LP account is withdrawable (that is what the SDK withdraws from); LP in other
+    // accounts is reported separately and never counted as withdrawable.
+    const lpView = lpAccountView(
+      accounts.value.map(({ pubkey, account: a }) => ({ address: pubkey.toBase58(), amountRaw: a.data.parsed.info.tokenAmount.amount })),
+      getAssociatedTokenAddressSync(new PublicKey(lpMint), owner).toBase58()
+    );
+
     const base = {
       txStatus,
+      lpWithdrawableRaw: lpView.withdrawableRaw,
+      lpOtherRaw: lpView.otherRaw,
       poolInfo,
       poolKeys: data.poolKeys,
       lpMint,
