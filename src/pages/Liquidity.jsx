@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { useConnectSheet } from "../components/WalletSheet";
-import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
+import { runWalletSelfTest } from "../lib/walletSelfTest";
 import { useToast } from "../components/Toast";
 import { CLUSTER, WSOL_MINT } from "../config";
 import Diagnostics from "../components/Diagnostics";
@@ -58,6 +59,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   const [error, setError] = useState("");
   const [errInfo, setErrInfo] = useState(null);
   const [diag, setDiag] = useState(null);
+  const [selfTest, setSelfTest] = useState(null);
+  const [selfTestBusy, setSelfTestBusy] = useState(false);
   const [stage, setStage] = useState("");
   const [plan, setPlan] = useState(null);
   // Chosen by the user after a failure; never switched automatically.
@@ -277,42 +280,16 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     notify("Transaction did not complete. See details below.", "error");
   }
 
-  // Signs (never sends) a harmless self-transfer to show whether this wallet can sign at all.
+  // Signs (never sends) harmless self-transfers, legacy then V0, to show what this wallet can sign.
   async function handleWalletSelfTest() {
-    if (!publicKey || !signTransaction) return;
-    const results = [];
+    if (selfTestBusy) return;
+    setSelfTestBusy(true);
+    setSelfTest(null);
     try {
-      const { blockhash } = await connection.getLatestBlockhash("confirmed");
-      const legacy = new VersionedTransaction(
-        new TransactionMessage({
-          payerKey: publicKey,
-          recentBlockhash: blockhash,
-          instructions: [SystemProgram.transfer({ fromPubkey: publicKey, toPubkey: publicKey, lamports: 1 })],
-        }).compileToLegacyMessage()
-      );
-      await signTransaction(legacy);
-      results.push("simple legacy transaction: signed OK");
-    } catch (err) {
-      results.push(`simple legacy transaction: FAILED (${err?.error?.code ?? err?.code ?? "?"} ${err?.error?.message || err?.message})`);
+      setSelfTest(await runWalletSelfTest({ connection, publicKey, signTransaction, cluster: CLUSTER }));
+    } finally {
+      setSelfTestBusy(false);
     }
-    // Same test with a true V0 message (what Add/Remove Liquidity send). Signing only; never broadcast.
-    // If legacy passes and this fails with -32603, the wallet is rejecting the V0 format itself.
-    try {
-      const { blockhash } = await connection.getLatestBlockhash("confirmed");
-      const v0 = new VersionedTransaction(
-        new TransactionMessage({
-          payerKey: publicKey,
-          recentBlockhash: blockhash,
-          instructions: [SystemProgram.transfer({ fromPubkey: publicKey, toPubkey: publicKey, lamports: 1 })],
-        }).compileToV0Message()
-      );
-      await signTransaction(v0);
-      results.push("simple V0 transaction: signed OK");
-    } catch (err) {
-      results.push(`simple V0 transaction: FAILED (${err?.error?.code ?? err?.code ?? "?"} ${err?.error?.message || err?.message})`);
-    }
-    setDiag((prev) => ({ ...(prev || {}), walletSelfTest: results }));
-    notify(results.join(" · "), results.some((r) => r.includes("FAILED")) ? "error" : "success");
   }
 
   // Step 1: read the mint, build the exact transaction, simulate it and show the full cost.
@@ -660,11 +637,6 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
               </div>
             )}
             <Diagnostics data={diag} />
-            {errInfo?.title === "Wallet signing failed" && (
-              <button type="button" className="text-button" onClick={handleWalletSelfTest}>
-                Test whether my wallet can sign at all (nothing is sent)
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -889,6 +861,29 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
           )}
         </div>
       )}
+
+      <details className="diagnostics">
+        <summary>Wallet signing test (diagnostic, sends nothing)</summary>
+        <p className="muted">
+          Asks your wallet to sign two harmless 1-lamport self-transfers on {clusterLabel(CLUSTER)}, one legacy and one V0. They are never
+          broadcast. You will see up to two approval prompts and no fee is charged.
+        </p>
+        <button type="button" className="secondary-button compact" disabled={selfTestBusy || busy} onClick={handleWalletSelfTest}>
+          {selfTestBusy ? "Waiting for your wallet…" : "Run wallet signing test"}
+        </button>
+        {selfTest && (
+          <div role="status">
+            {selfTest.ok ? (
+              <>
+                <p><strong>{selfTest.summary}</strong></p>
+                <Diagnostics data={selfTest} />
+              </>
+            ) : (
+              <p><strong>Test didn't run:</strong> {selfTest.reason} Nothing was asked of your wallet.</p>
+            )}
+          </div>
+        )}
+      </details>
     </section>
   );
 }
