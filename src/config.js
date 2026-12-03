@@ -30,3 +30,11 @@ export const LAST_POOL_KEY = `balnex:last-pool:${CLUSTER}`;
 export const AUTHORITY_FEE_SOL = import.meta.env.VITE_AUTHORITY_FEE_SOL || "0.1";
 export const TREASURY_WALLET = (import.meta.env.VITE_TREASURY_WALLET || "").trim();
 export const MAINNET_FEES_ENABLED = import.meta.env.VITE_ENABLE_MAINNET_FEES === "true";
+
+// Token logo + metadata hosting (optional). Without a key, new tokens get on-chain name/symbol only and the
+// logo stays inside BALNEX. See .env.example for the trade-offs of putting a key in a browser app.
+//   VITE_PINATA_JWT     Pinata API key (JWT). Use a key scoped to pinFileToIPFS only, with a limited number of uses.
+//   VITE_IPFS_GATEWAY   https gateway used to build the on-chain URI (default https://ipfs.io/ipfs/)
+export const PINATA_JWT = (import.meta.env.VITE_PINATA_JWT || "").trim();
+export const IPFS_GATEWAY = (import.meta.env.VITE_IPFS_GATEWAY || "https://ipfs.io/ipfs/").trim();
+export const METADATA_STORAGE_CONFIGURED = Boolean(PINATA_JWT);

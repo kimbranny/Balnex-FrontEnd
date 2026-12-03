@@ -138,7 +138,7 @@ export function removeAttempt(wallet, mint) {
 }
 
 // Only what's needed to recover and to re-verify. No image/description.
-export function buildAttempt({ wallet, mint, tokenAccount, signature, blockhash, name, symbol, supply, decimals, mintRevoked, freezeRevoked, metadataAttached, updateRevoked, now = Date.now() }) {
+export function buildAttempt({ wallet, mint, tokenAccount, signature, blockhash, name, symbol, supply, decimals, mintRevoked, freezeRevoked, metadataAttached, updateRevoked, metadataUri, now = Date.now() }) {
   return {
     wallet,
     cluster: CLUSTER,
@@ -154,6 +154,7 @@ export function buildAttempt({ wallet, mint, tokenAccount, signature, blockhash,
     freezeRevoked: Boolean(freezeRevoked),
     metadataAttached: Boolean(metadataAttached),
     updateRevoked: Boolean(updateRevoked),
+    metadataUri: metadataUri || "",
     status: "submitted",
     createdAt: now,
     updatedAt: now,

@@ -16,13 +16,14 @@ import {
 } from "@solana/spl-token";
 import { Keypair, PublicKey, SystemProgram, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { useToast } from "./components/Toast";
-import { CLUSTER } from "./config";
+import { CLUSTER, IPFS_GATEWAY, METADATA_STORAGE_CONFIGURED, PINATA_JWT } from "./config";
 import { explorerAddress, explorerTx, friendlyError, saveLocalToken, shorten } from "./lib/utils";
 import { useWalletTokens } from "./lib/useWalletTokens";
 import Liquidity from "./pages/Liquidity";
 import LaunchCard from "./components/LaunchCard";
 import { getActiveLaunch, startLaunch, useActiveLaunch } from "./lib/launch";
-import { createMetadataInstruction } from "./lib/metadata";
+import { createMetadataInstruction, readMetadata } from "./lib/metadata";
+import { dataUrlToImage, markUploadUsed, prepareMetadata, validateImage, verifyTokenMetadata } from "./lib/tokenMetadata";
 import { MAX_NAME_BYTES, MAX_SYMBOL_BYTES } from "./lib/metadataCodec";
 import Manage from "./pages/Manage";
 import Trending from "./pages/Trending";
@@ -83,7 +84,7 @@ const FAQS = [
   {
     question: "Why doesn't my token name show in Phantom or explorers?",
     answer:
-      "New tokens get on-chain metadata with your name and symbol, so wallets and explorers can display them. Your logo and description are shown inside BALNEX only, because BALNEX has no image hosting yet. Tokens created before this update have no metadata.",
+      "New tokens get on-chain metadata with your name and symbol, so wallets and explorers can display them. When the site has image hosting set up, your logo and description are uploaded to IPFS and linked from that metadata too; otherwise they appear inside BALNEX only. Tokens created before this update have no metadata.",
   },
   {
     question: "What is Raydium liquidity?",
@@ -158,6 +159,9 @@ export default function App() {
   // Creation result
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState("");
+  const [createProgress, setCreateProgress] = useState("");
+  const [uploadFailed, setUploadFailed] = useState(false);
+  const skipUploadRef = useRef(false);
   const [createdToken, setCreatedToken] = useState(null);
 
   const [faqOpen, setFaqOpen] = useState(null);
@@ -194,7 +198,21 @@ export default function App() {
     }
 
     const reader = new FileReader();
-    reader.onload = () => setImage(reader.result);
+    reader.onload = () => {
+      // The declared type can't be trusted: check the file's real contents before accepting it.
+      try {
+        const bytes = dataUrlToImage(reader.result);
+        const problem = validateImage(bytes);
+        if (problem) {
+          notify(problem, "error");
+          return;
+        }
+      } catch (err) {
+        notify(err.message, "error");
+        return;
+      }
+      setImage(reader.result);
+    };
     reader.readAsDataURL(file);
   }
 
@@ -283,10 +301,40 @@ export default function App() {
 
     setIsCreating(true);
     setCreateError("");
+    setUploadFailed(false);
+    setCreateProgress("");
 
     try {
       // Refuse to build anything if the RPC endpoint is on a different cluster than configured.
       await assertExpectedNetwork(connection);
+
+      // Upload the logo and metadata BEFORE the transaction, so the URI is part of the same mint transaction
+      // (the metadata is created together with the token and never has to be overwritten). Nothing here
+      // touches the wallet. If storage fails the creation stops, unless the person chooses to continue without.
+      let metadataUri = "";
+      let metadataUploadKey = "";
+      let logoUri = "";
+      const skipUpload = skipUploadRef.current;
+      skipUploadRef.current = false;
+      if (METADATA_STORAGE_CONFIGURED && !skipUpload && (image || description.trim())) {
+        try {
+          const prepared = await prepareMetadata(
+            { image, name: name.trim(), symbol, description },
+            { jwt: PINATA_JWT, gateway: IPFS_GATEWAY },
+            { onProgress: setCreateProgress }
+          );
+          metadataUri = prepared.uri;
+          metadataUploadKey = prepared.cacheKey;
+          logoUri = prepared.imageUri;
+        } catch (uploadErr) {
+          console.warn("Metadata upload failed:", uploadErr);
+          setUploadFailed(true);
+          const failure = new Error(`${uploadErr?.message || "The upload failed."} Nothing was created and your wallet wasn't asked to sign. Try again, or create the token without a stored logo.`);
+          failure.details = { preformatted: true };
+          throw failure;
+        }
+      }
+      setCreateProgress("");
 
       // Generate a new mint account for this token.
       const mintKeypair = Keypair.generate();
@@ -373,7 +421,7 @@ export default function App() {
           owner: publicKey,
           name: name.trim(),
           symbol,
-          uri: "",
+          uri: metadataUri,
           isMutable: updateAuthority !== "revoke",
         });
         transaction.add(metadataInstruction);
@@ -409,7 +457,13 @@ export default function App() {
             console.warn("Simulation with metadata failed; creating without metadata.", sim.value.err, sim.value.logs);
             transaction.instructions = transaction.instructions.filter((ix) => ix !== metadataInstruction);
             metadataAttached = false;
-            notify("On-chain metadata couldn't be attached on this network, so the token is created without it.", "info");
+            notify(
+              metadataUri
+                ? "On-chain metadata couldn't be attached on this network, so the token is created without it. Your uploaded logo is not linked to the token."
+                : "On-chain metadata couldn't be attached on this network, so the token is created without it.",
+              "info"
+            );
+            metadataUri = "";
           }
         } catch (simErr) {
           console.warn("Simulation unavailable; keeping metadata instruction.", simErr);
@@ -433,6 +487,7 @@ export default function App() {
         freezeRevoked: freezeAuthority === "revoke",
         metadataAttached,
         updateRevoked: metadataAttached && updateAuthority === "revoke",
+        metadataUri,
       };
 
       // Sign, submit, confirm and verify the mint through the shared runner. A recovery record is
@@ -449,6 +504,22 @@ export default function App() {
         toKey: (value) => new PublicKey(value),
       });
 
+      // Check the metadata account and the file its URI points to. Informational: the mint is already verified,
+      // so a problem here is reported, never hidden and never turned into a failed creation.
+      let metadataCheck = null;
+      if (metadataAttached) {
+        setCreateProgress("Checking the token metadata…");
+        metadataCheck = await verifyTokenMetadata(
+          {
+            mint: mintKeypair.publicKey.toBase58(),
+            expected: { name: name.trim(), symbol, uri: metadataUri, image: logoUri || undefined, isMutable: updateAuthority !== "revoke" },
+          },
+          { readMetadata: (m) => readMetadata(connection, m) }
+        );
+        setCreateProgress("");
+        if (metadataUploadKey) markUploadUsed(metadataUploadKey, mintKeypair.publicKey.toBase58());
+      }
+
       const token = {
         mint: mintKeypair.publicKey.toBase58(),
         tokenAccount: associatedTokenAccount.toBase58(),
@@ -461,6 +532,8 @@ export default function App() {
         mintRevoked: mintAuthority === "revoke",
         freezeRevoked: freezeAuthority === "revoke",
         metadataAttached,
+        metadataUri,
+        metadataCheck,
         updateRevoked: metadataAttached && updateAuthority === "revoke",
         image,
         createdAt: Date.now(),
@@ -477,6 +550,7 @@ export default function App() {
     } finally {
       creatingRef.current = false;
       setIsCreating(false);
+      setCreateProgress("");
     }
   }
 
@@ -490,6 +564,7 @@ export default function App() {
       symbol: token.symbol,
       decimals: token.decimals,
       supply: token.supply,
+      metadataUri: token.metadataUri || "",
       createdAt: token.createdAt,
     });
 
@@ -504,6 +579,16 @@ export default function App() {
 
     setCreatedToken(token);
     notify("Token created. Now create its liquidity pool.", "success");
+    // The Liquidity page opens right away, so the metadata outcome is reported here as well.
+    if (token.metadataAttached && token.metadataCheck) {
+      if (token.metadataCheck.state === "verified") {
+        notify(token.metadataUri ? "Logo and metadata verified on-chain." : "Name and symbol verified on-chain. No logo was stored.", "success");
+      } else {
+        notify(`Metadata check: ${token.metadataCheck.problems.join(" ")}`, "error");
+      }
+    } else if (!token.metadataAttached) {
+      notify("The token was created without on-chain metadata, so wallets won't show its name or logo.", "error");
+    }
     walletTokens.refresh();
     openLiquidity(token.mint);
   }
@@ -519,7 +604,16 @@ export default function App() {
       });
       updateAttempt(attempt.wallet, attempt.mint, { status: result.status, problems: result.problems });
       if (result.status === "verified") {
+        let metadataCheck = null;
+        if (attempt.metadataAttached) {
+          metadataCheck = await verifyTokenMetadata(
+            { mint: attempt.mint, expected: { name: attempt.name, symbol: attempt.symbol, uri: attempt.metadataUri || "", isMutable: !attempt.updateRevoked } },
+            { readMetadata: (m) => readMetadata(connection, m) }
+          );
+        }
         finishCreation({
+          metadataUri: attempt.metadataUri || "",
+          metadataCheck,
           mint: attempt.mint,
           tokenAccount: attempt.tokenAccount,
           signature: attempt.signature,
@@ -808,6 +902,11 @@ export default function App() {
                       )}
                     </label>
                     <input id="token-logo" type="file" accept="image/png,image/jpeg,image/webp" onChange={handleImage} hidden />
+                    <small className="helper">
+                      {METADATA_STORAGE_CONFIGURED
+                        ? "Your logo is uploaded to IPFS when you create the token and linked from the token's on-chain metadata, so wallets and explorers can show it."
+                        : "Logo hosting isn't set up on this site, so your logo is only a preview inside BALNEX. It is not saved and wallets won't show it."}
+                    </small>
                   </div>
 
                   <div className="two-fields">
@@ -996,6 +1095,19 @@ export default function App() {
                       <div>
                         <strong>Creation failed</strong>
                         <p>{createError}</p>
+                        {uploadFailed && (
+                          <button
+                            className="secondary-button compact"
+                            type="button"
+                            disabled={isCreating}
+                            onClick={() => {
+                              skipUploadRef.current = true;
+                              createToken();
+                            }}
+                          >
+                            Create without a stored logo
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1007,7 +1119,7 @@ export default function App() {
                     <button className="primary" type="button" disabled={isCreating} onClick={createToken}>
                       {isCreating ? (
                         <>
-                          <span className="spinner" aria-hidden="true" /> Waiting for confirmation…
+                          <span className="spinner" aria-hidden="true" /> {createProgress || "Waiting for confirmation…"}
                         </>
                       ) : connected ? (
                         <>
@@ -1069,6 +1181,28 @@ export default function App() {
                   View ↗
                 </a>
               </div>
+              <div className="review-row">
+                <span>Metadata</span>
+                <span>
+                  {!createdToken.metadataAttached
+                    ? "Not attached"
+                    : !createdToken.metadataCheck
+                      ? "Not checked"
+                      : { verified: "✓ Verified on-chain", onchain_only: "On-chain, file not reachable yet", mismatch: "Doesn't match", missing: "Not found", unsupported: "Unsupported", unavailable: "Couldn't check" }[createdToken.metadataCheck.state]}
+                  {createdToken.metadataUri && (
+                    <>
+                      {" "}
+                      <a href={createdToken.metadataUri} target="_blank" rel="noopener noreferrer">
+                        View file ↗
+                      </a>
+                    </>
+                  )}
+                </span>
+              </div>
+              {createdToken.metadataCheck?.problems?.length > 0 && <p className="helper">{createdToken.metadataCheck.problems.join(" ")}</p>}
+              {!createdToken.metadataUri && (
+                <p className="helper">No logo was stored for this token, so wallets will show its name and symbol only.</p>
+              )}
             </div>
 
             <button

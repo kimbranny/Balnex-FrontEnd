@@ -183,4 +183,5 @@ t.ok("classify: unknown outcome is not a definitive failure", T.classifyCreateEr
 t.ok("classify: signing failure (not reject) = nothing sent", (() => { const c = T.classifyCreateError(se("signing", "Phantom returned its internal error", { submitted: false, cause: Object.assign(new Error("Unexpected error"), { code: -32603 }) })); return c.kind === "signing_failed" && c.submittedUnknown === false; })());
 t.ok("classify: SolanaJSONRPCError -32002 is a definite RPC rejection", T.classifyCreateError(se("submission", "x", { submitted: false, cause: Object.assign(new Error("s"), { name: "SolanaJSONRPCError", code: -32002 }) })).kind === "rpc_before_submission");
 
+t.ok("attempt records keep the metadata URI for recovery (empty when none)", T.buildAttempt({ ...fields(), metadataUri: "https://ipfs.io/ipfs/Qm" }).metadataUri === "https://ipfs.io/ipfs/Qm" && T.buildAttempt(fields()).metadataUri === "");
 process.exit(t.done("token creation (all mocked)") ? 1 : 0);
