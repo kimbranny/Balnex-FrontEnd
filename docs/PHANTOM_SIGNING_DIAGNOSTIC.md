@@ -11,6 +11,20 @@ It is a **hypothesis, not a finding**. It fits the facts (the error comes from t
 BALNEX's own checks pass) but nothing has yet been observed that separates it from the alternatives below. No transaction
 construction has been changed because of it.
 
+## Evidence from a real failure report (Create Pool, 2026-12-03, deployed Vercel preview)
+Facts the report establishes (from BALNEX's own RPC; nothing was sent: `submitted: false`):
+- Failure stage `signing`, method `signTransaction`, wallet error `-32603` "Unexpected error"; V0 message, 4 instructions, 759 of 1232 bytes.
+- The lookup table `EFhMuDw1PKEuckuFRW9PavNfTH4LKP5uKHgyXDmWpFCq` **exists on BALNEX's RPC**, is owned by the lookup-table program, is active
+  (not deactivated), holds 41 addresses, and all 6 indexes the message uses are in range and resolve to the expected accounts
+  (wSOL mint, rent sysvar, AMM config, pool authority, associated-token program, create-pool fee account). This **rules out**
+  "the table is missing or broken on the RPC BALNEX uses". It does **not** show what Phantom's own network connection can resolve.
+- Fee payer is the connected wallet (balance ~4.98 SOL), blockhash valid, all programs exist and are executable, the RPC's fee estimate works,
+  and the decoded Raydium `initialize` account roles line up with the CPMM layout.
+Not established: why Phantom returns `-32603`. The lookup-table-in-Phantom explanation remains a hypothesis.
+One alarm in that report was a **false positive**: "wrapped-SOL account funded with 300754475, expected 302039280". The diagnostic
+compared against a hard-coded rent figure; it now reads the rent minimum from the RPC (and skips the check if it can't).
+That report came from an older build (its message text predates this fix), so a newer run is needed to see the corrected comparison.
+
 ## What can be learned WITHOUT a real Phantom wallet (already done / possible remotely)
 - The transaction is well-formed as far as BALNEX can check: simulation passes, the fee payer is the wallet, the Raydium
   `initialize` instruction data matches what was requested, account roles and sizes are as expected (the decoded report
