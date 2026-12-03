@@ -79,10 +79,20 @@ export async function checkNetwork(connection, { expected = CLUSTER, timeoutMs =
   };
 }
 
-// Fresh check immediately before a transaction is built or signed. Throws ONLY on a confirmed
-// mismatch; "unknown" lets the action continue (the transaction's own checks still apply).
-export async function assertExpectedNetwork(connection, options) {
+// Fresh check immediately before a transaction is built or signed. On Devnet it throws only on a confirmed
+// mismatch ("unknown" lets the action continue; the transaction's own checks still apply). On Mainnet, where the
+// funds are real, "unknown" also stops the action: it fails closed rather than guessing. Pass
+// { strictUnknown: false } to override.
+export async function assertExpectedNetwork(connection, options = {}) {
   const result = await checkNetwork(connection, options);
+  const strict = options.strictUnknown ?? (result.expected === "mainnet");
+  if (result.status === "unknown" && strict) {
+    throw new StageError("prepare", `BALNEX couldn't confirm that this RPC endpoint is on ${result.expectedLabel}, and real funds are involved, so nothing was sent. Check your connection and try again.`, {
+      submitted: false,
+      networkUnverified: true,
+      expected: result.expected,
+    });
+  }
   if (result.status === "mismatch") {
     throw new StageError("prepare", `${result.message} Nothing was sent.`, {
       submitted: false,

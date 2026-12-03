@@ -4,13 +4,17 @@
 //   VITE_SOLANA_CLUSTER=devnet | mainnet
 //   VITE_SOLANA_RPC=https://your-rpc-endpoint
 import { clusterApiUrl } from "@solana/web3.js";
+import { checkConfig } from "./lib/configCheck";
 
-export const CLUSTER =
-  import.meta.env.VITE_SOLANA_CLUSTER === "mainnet" ? "mainnet" : "devnet";
+// Only the exact value "mainnet" selects Mainnet. Anything else (missing, mistyped) means Devnet, and a mistyped
+// or unusable value is reported in CONFIG_WARNINGS (shown in the network banner). See lib/configCheck.js.
+const resolved = checkConfig({ cluster: import.meta.env.VITE_SOLANA_CLUSTER, rpc: import.meta.env.VITE_SOLANA_RPC });
 
-export const ENDPOINT =
-  import.meta.env.VITE_SOLANA_RPC ||
-  clusterApiUrl(CLUSTER === "mainnet" ? "mainnet-beta" : "devnet");
+export const CLUSTER = resolved.cluster;
+
+export const ENDPOINT = resolved.rpc || clusterApiUrl(CLUSTER === "mainnet" ? "mainnet-beta" : "devnet");
+
+export const CONFIG_WARNINGS = resolved.warnings;
 
 export const EXPLORER_SUFFIX = CLUSTER === "devnet" ? "?cluster=devnet" : "";
 

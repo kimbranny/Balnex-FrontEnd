@@ -52,6 +52,15 @@ URL (`kimbranny/balnex-frontend`). The canonical repository is `kimbranny/Balnex
 pushes work either way. Nothing in the repository causes it; it is the sandbox provisioning step.
 
 ## Lint configuration
-The repository's config file is named `_oxlintrc.json`. `oxlint` looks for `.oxlintrc.json`, so `npm run lint` most likely
-runs with oxlint's defaults and ignores the two react rules configured there. Not changed here because lint cannot be run
-in this environment to confirm a rename or `-c` flag works.
+The config file was named `_oxlintrc.json`, which oxlint does not load (it looks for `.oxlintrc.json`). Evidence from the successful
+GitHub Actions run (`npm run lint`, check-run annotations): rules reported as `unicorn(...)` fired, but the config's `plugins` list
+is `["react", "oxc"]`, which would have switched the unicorn plugin off, so the file was **not** loaded and oxlint ran on defaults.
+The file is now `.oxlintrc.json`. Whether it is loaded is checked by the next CI run: with it loaded, the three `unicorn(...)` warnings
+(`prefer-string-starts-ends-with` x2 and `no-useless-fallback-in-spread` in `src/lib/tokenMetadata.js`) should disappear because that
+plugin isn't enabled in the config, and `react/only-export-components` becomes active as a warning. No code was changed to hide a warning.
+
+## Network safety
+Only the exact value `VITE_SOLANA_CLUSTER=mainnet` selects Mainnet; anything else is Devnet, and a mistyped value shows a "Configuration notice".
+`VITE_SOLANA_RPC` must be https (or http on localhost) or it is ignored with a notice. Before every transaction the RPC's genesis hash
+is compared with the configured cluster: a different cluster always blocks; if it can't be checked, Devnet continues but **Mainnet blocks**
+(nothing is sent). Phantom's own network setting can't be read by the site, so it can't be checked.

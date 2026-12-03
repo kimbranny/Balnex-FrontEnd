@@ -52,4 +52,23 @@ for (const bad of [undefined, null, "", 42, {}]) {
 t.ok("labels reflect cluster", N.clusterLabel("devnet") === "Solana Devnet" && N.clusterLabel("mainnet") === "Solana Mainnet" && N.clusterLabel() === "Solana Devnet");
 t.ok("phantom note doesn't claim wallet network can be read", /can't read/.test(N.PHANTOM_NOTE));
 
+
+// ---- Mainnet fails closed when the cluster can't be verified (real funds) ----
+{
+  const stop = async (c, o) => { try { await N.assertExpectedNetwork(c, o); return null; } catch (e) { return e; } };
+  let e = await stop(conn(async () => { throw new Error("down"); }), { expected: "mainnet" });
+  t.ok("Mainnet + RPC error: blocked, nothing sent", e?.details?.submitted === false && e.details.networkUnverified === true && /Nothing was sent|nothing was sent/.test(e.message));
+  e = await stop(conn(() => new Promise(() => {})), { expected: "mainnet", timeoutMs: 20 });
+  t.ok("Mainnet + timeout: blocked", e?.details?.networkUnverified === true);
+  e = await stop(conn(async () => "short"), { expected: "mainnet" });
+  t.ok("Mainnet + malformed reply: blocked", e?.details?.networkUnverified === true);
+  e = await stop(conn(async () => G.mainnet), { expected: "mainnet" });
+  t.ok("Mainnet + matching genesis: allowed", e === null);
+  e = await stop(conn(async () => G.devnet), { expected: "mainnet" });
+  t.ok("Mainnet expected but RPC is Devnet: mismatch, blocked", e?.details?.networkMismatch === true);
+  e = await stop(conn(async () => { throw new Error("down"); }), { expected: "devnet" });
+  t.ok("Devnet + RPC error: still allowed (unchanged behaviour)", e === null);
+  e = await stop(conn(async () => { throw new Error("down"); }), { expected: "mainnet", strictUnknown: false });
+  t.ok("strictUnknown:false override keeps the lenient behaviour", e === null);
+}
 process.exit(t.done("network check") ? 1 : 0);

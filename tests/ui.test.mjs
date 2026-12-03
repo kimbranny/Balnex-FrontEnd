@@ -15,7 +15,7 @@ if (!harness) {
 const t = makeRunner();
 const dev = await harness.bundle("devnet");
 const main = await harness.bundle("mainnet");
-const text = (html) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|").replace(/&#x27;/g, "'");
+const text = (html) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|").replace(/&#x27;/g, "'").replace(/&quot;/g, '"');
 const wallet = (connected = true) => { globalThis.__ui = { wallet: { connected, publicKey: connected ? { toBase58: () => "WALLET1" } : null, signTransaction: async () => {} }, connection: {} }; };
 const wt = (tokens, o = {}) => ({ tokens, loading: false, error: "", warning: "", refresh() {}, ...o });
 const tok = (o) => ({ mint: "M", decimals: 6, raw: 5000000n, uiAmount: 5, supply: "1000", mintAuthority: "WALLET1", freezeAuthority: null, name: "", symbol: "", standard: "spl", programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", accounts: 1, frozenAccounts: 0, extensions: [], mintCheck: "ok", manageNote: "", ...o });
@@ -96,6 +96,17 @@ wallet(false);
   const m = text(main.renderToStaticMarkup(main.createElement(main.NetworkBanner)));
   t.ok("Devnet build shows no Mainnet real-funds warning", !/real funds/i.test(d));
   t.ok("Mainnet build shows a visible real-funds warning", /Solana Mainnet: real funds/.test(m) && /real SOL/.test(m));
+}
+
+
+{
+  // Mistyped cluster value: runs on Devnet, shows a notice, and does NOT show the Mainnet real-funds banner.
+  const typo = await harness.bundle("Mainnet");
+  const html = text(typo.renderToStaticMarkup(typo.createElement(typo.NetworkBanner)));
+  t.ok("a mistyped VITE_SOLANA_CLUSTER shows a configuration notice and stays on Devnet", /Configuration notice/.test(html) && /not exactly "devnet" or "mainnet"/.test(html) && !/real funds/i.test(html));
+  const m = text(main.renderToStaticMarkup(main.createElement(main.NetworkBanner)));
+  t.ok("Mainnet without a private RPC warns about the public endpoint", /public Mainnet endpoint/.test(m));
+  t.ok("Devnet default shows no configuration notice", !/Configuration notice/.test(text(dev.renderToStaticMarkup(dev.createElement(dev.NetworkBanner)))));
 }
 
 // ---- STATIC source checks for click/wallet guards that first-render tests can't exercise ----

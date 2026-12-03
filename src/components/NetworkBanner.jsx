@@ -1,4 +1,4 @@
-import { CLUSTER } from "../config";
+import { CLUSTER, CONFIG_WARNINGS } from "../config";
 import { PHANTOM_NOTE } from "../lib/network";
 import { useNetworkCheck } from "../lib/useNetworkCheck";
 
@@ -43,10 +43,22 @@ export default function NetworkBanner() {
     );
   }
 
-  if (!mainnetNote && !status) return null;
+  const configNote = CONFIG_WARNINGS.length ? (
+    <div className="notice" role="status">
+      <div>
+        <strong>Configuration notice</strong>
+        {CONFIG_WARNINGS.map((warning) => (
+          <p key={warning}>{warning}</p>
+        ))}
+      </div>
+    </div>
+  ) : null;
+
+  if (!mainnetNote && !status && !configNote) return null;
   return (
     <>
       {mainnetNote}
+      {configNote}
       {status}
     </>
   );
