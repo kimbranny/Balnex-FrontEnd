@@ -168,7 +168,12 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   }, [owner, records, connection, publicKey]);
 
   const usable = useMemo(
-    () => walletTokens.tokens.filter((token) => token.raw > 0n && token.mint !== WSOL_MINT),
+    // Token-2022 and unverified mints are excluded: pool creation here is only built for classic SPL tokens.
+    () => walletTokens.tokens.filter((token) => token.raw > 0n && token.mint !== WSOL_MINT && !token.manageNote),
+    [walletTokens.tokens]
+  );
+  const excludedCount = useMemo(
+    () => walletTokens.tokens.filter((token) => token.raw > 0n && token.mint !== WSOL_MINT && token.manageNote).length,
     [walletTokens.tokens]
   );
   const selected = usable.find((token) => token.mint === selectedMint) || null;
@@ -735,6 +740,11 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
             </div>
           ) : (
             <>
+              {excludedCount > 0 && (
+                <p className="helper">
+                  {excludedCount} token{excludedCount === 1 ? "" : "s"} in your wallet can't be pooled here (Token-2022 or not verified). See My Tokens for details.
+                </p>
+              )}
               <div className="field">
                 <label htmlFor="pool-token">Token</label>
                 <select

@@ -33,7 +33,7 @@ export default function Manage({ walletTokens, onNavigate, onUseForLiquidity }) 
   const { publicKey, connected, signTransaction, sendTransaction } = useWallet();
   const { open: openConnect } = useConnectSheet();
   const notify = useToast();
-  const { tokens, loading, error, refresh } = walletTokens;
+  const { tokens, loading, error, warning, refresh } = walletTokens;
 
   const fee = feeStatus();
 
@@ -323,7 +323,7 @@ export default function Manage({ walletTokens, onNavigate, onUseForLiquidity }) 
         <div>
           <span className="eyebrow">TOKEN MANAGEMENT</span>
           <h2>My Tokens</h2>
-          <p className="muted">SPL tokens in your wallet. Revoke authorities you control (0.1 SOL each), or create a pool.</p>
+          <p className="muted">Classic SPL and Token-2022 tokens in your wallet. Revoke authorities you control on classic SPL tokens (0.1 SOL each), or create a pool.</p>
         </div>
         <button className="secondary-button compact" type="button" onClick={refresh} disabled={loading}>
           {loading ? "Loading…" : "Refresh"}
@@ -335,6 +335,18 @@ export default function Manage({ walletTokens, onNavigate, onUseForLiquidity }) 
           <div>
             <strong>Couldn't load your tokens</strong>
             <p>{error}</p>
+          </div>
+          <button className="text-button" type="button" onClick={refresh}>
+            Try again
+          </button>
+        </div>
+      )}
+
+      {warning && !error && (
+        <div className="notice" role="status">
+          <div>
+            <strong>Some token details are incomplete</strong>
+            <p>{warning}</p>
           </div>
           <button className="text-button" type="button" onClick={refresh}>
             Try again
@@ -371,7 +383,10 @@ export default function Manage({ walletTokens, onNavigate, onUseForLiquidity }) 
               <div className="token-card-head">
                 <div className="token-avatar">{(token.symbol || token.name || "T").slice(0, 1).toUpperCase()}</div>
                 <div className="token-info">
-                  <strong>{title}</strong>
+                  <strong>
+                    {title}
+                    {token.standard === "token-2022" && <span className="badge"> Token-2022</span>}
+                  </strong>
                   <a href={explorerAddress(token.mint)} target="_blank" rel="noopener noreferrer">
                     {shorten(token.mint, 6, 6)} ↗
                   </a>
@@ -382,7 +397,9 @@ export default function Manage({ walletTokens, onNavigate, onUseForLiquidity }) 
                 </div>
               </div>
 
-              {!token.historical && (
+              {!token.historical && token.manageNote && <p className="helper warning-text">{token.manageNote}</p>}
+
+              {!token.historical && !token.manageNote && (
                 <>
               {["mint", "freeze", "update"].map((kind) => {
                 const def = AUTHORITIES[kind];
@@ -621,7 +638,7 @@ export default function Manage({ walletTokens, onNavigate, onUseForLiquidity }) 
 
               {token.historical && <p className="helper">This token is no longer held by this wallet. Kept here as launch history.</p>}
 
-              {!token.historical && !launches.some((l) => l.mint === token.mint && (l.poolId || l.status === "completed")) && (
+              {!token.historical && !token.manageNote && !launches.some((l) => l.mint === token.mint && (l.poolId || l.status === "completed")) && (
               <div className="token-actions">
                 <button type="button" className="secondary-button compact" onClick={() => onUseForLiquidity(token.mint)}>
                   Create pool →
