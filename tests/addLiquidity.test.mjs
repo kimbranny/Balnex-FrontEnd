@@ -31,8 +31,8 @@ t.ok("rawToText round-trips and trims zeros", A.rawToText(1500000000n, 9) === "1
 const WSOL = "So11111111111111111111111111111111111111112";
 const poolInfo = (over = {}) => ({
   id: "POOL1",
-  mintA: { address: "TOKMINT111111111111111111111111111111111111", decimals: 6, symbol: "BLX", programId: "Tokenkeg", extensions: {} },
-  mintB: { address: WSOL, decimals: 9, symbol: "WSOL", programId: "Tokenkeg", extensions: {} },
+  mintA: { address: "TOKMINT111111111111111111111111111111111111", decimals: 6, symbol: "BLX", programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", extensions: {} },
+  mintB: { address: WSOL, decimals: 9, symbol: "WSOL", programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", extensions: {} },
   lpMint: { address: "LPMINT", decimals: 6 },
   ...over,
 });

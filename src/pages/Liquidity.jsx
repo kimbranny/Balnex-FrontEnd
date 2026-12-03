@@ -76,6 +76,15 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
 
   // Launched pools (stored list is only a list of things to re-verify on-chain)
   const owner = publicKey ? publicKey.toBase58() : "";
+
+  // A reviewed transaction was built for ONE wallet. If the wallet disconnects or switches, drop the review and any
+  // old error so nothing built for the previous wallet can be confirmed.
+  useEffect(() => {
+    setPlan(null);
+    setError("");
+    setErrInfo(null);
+    setDiag(null);
+  }, [owner]);
   const [recordsVersion, setRecordsVersion] = useState(0);
   const records = useMemo(
     () => (owner ? loadPoolRecords().filter((r) => r.owner === owner) : []),

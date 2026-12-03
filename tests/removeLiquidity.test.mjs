@@ -205,8 +205,8 @@ const sdk = { DEVNET_PROGRAM_ID: { CREATE_CPMM_POOL_PROGRAM: { v: CPMM, equals: 
 const WSOL = "So11111111111111111111111111111111111111112";
 const poolInfo = (over = {}) => ({
   id: "POOL1",
-  mintA: { address: "TOKMINT", decimals: 6, symbol: "BLX", programId: "Tokenkeg", extensions: {} },
-  mintB: { address: WSOL, decimals: 9, symbol: "WSOL", programId: "Tokenkeg", extensions: {} },
+  mintA: { address: "TOKMINT", decimals: 6, symbol: "BLX", programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", extensions: {} },
+  mintB: { address: WSOL, decimals: 9, symbol: "WSOL", programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", extensions: {} },
   lpMint: { address: "LPMINT", decimals: 6 },
   ...over,
 });

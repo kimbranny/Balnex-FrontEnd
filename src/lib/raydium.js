@@ -138,8 +138,17 @@ export async function completeLegacyTransaction(connection, built, payer, commit
   return built;
 }
 
+// BALNEX only builds management, pool and liquidity transactions for classic SPL Token mints. Token-2022 is
+// shown in the wallet list but stays disabled until it is implemented and verified on a real network. The UI
+// already hides those actions; this is the second line of defence inside the transaction builders.
+const CLASSIC_TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+export const isClassicTokenProgram = (programId) => programId === CLASSIC_TOKEN_PROGRAM;
+export const CLASSIC_ONLY_MESSAGE =
+  "This token uses the Token-2022 program (or an unrecognised one). BALNEX only supports classic SPL tokens for this action, so nothing was built.";
+
 // Builds (does not send) the create-pool transaction.
 export async function prepareCreatePool(raydium, { mintInfo, tokenRaw, solRaw, legacy = false }) {
+  if (!isClassicTokenProgram(mintInfo?.programId)) throw new StageError("prepare", CLASSIC_ONLY_MESSAGE, { submitted: false });
   const sdk = await import("@raydium-io/raydium-sdk-v2");
   const isDevnet = CLUSTER === "devnet";
 
@@ -236,6 +245,9 @@ export async function loadPoolState(raydium, connection, poolId, injectedSdk) {
 
   const data = await fetchPool(raydium, poolId);
   const { rpcData } = data;
+  for (const side of [data.poolInfo?.mintA, data.poolInfo?.mintB]) {
+    if (!isClassicTokenProgram(side?.programId)) throw new StageError("prepare", CLASSIC_ONLY_MESSAGE, { submitted: false });
+  }
   return {
     ...data,
     programId: programId.toBase58(),

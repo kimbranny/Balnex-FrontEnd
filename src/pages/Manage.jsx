@@ -20,7 +20,7 @@ import {
 import { clearPending, evaluatePending, getPending, savePending } from "../lib/feeGuards";
 import { readMetadata } from "../lib/metadata";
 import { assertExpectedNetwork } from "../lib/network";
-import { readMint } from "../lib/raydium";
+import { CLASSIC_ONLY_MESSAGE, isClassicTokenProgram, readMint } from "../lib/raydium";
 import { StageError, signSendConfirm, simulateWithCost, toFailure } from "../lib/txRunner";
 import { explorerAddress, explorerTx, fromRawUnits, shorten } from "../lib/utils";
 
@@ -156,6 +156,7 @@ export default function Manage({ walletTokens, onNavigate, onUseForLiquidity }) 
 
     const mintKey = new PublicKey(token.mint);
     const info = await readMint(connection, token.mint);
+    if (!isClassicTokenProgram(info.programId)) throw new StageError("prepare", CLASSIC_ONLY_MESSAGE, { submitted: false });
     const programId = new PublicKey(info.programId);
     const live = await getMint(connection, mintKey, "confirmed", programId);
     const wallet = publicKey.toBase58();
