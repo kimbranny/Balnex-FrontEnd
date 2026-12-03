@@ -1,5 +1,34 @@
 # Vercel: audit and consolidation plan
 
+## Update 2026-12-04: `balnex-front-end-mikw` confirmed as the intended project
+Audit limits: this environment has no Vercel access (the egress proxy refuses vercel.com and *.vercel.app, and there is no Vercel token),
+so settings, environment variables, domains and the Production deployment could **not** be inspected. Only GitHub-side evidence is used.
+
+| Question | Answer | Source |
+|---|---|---|
+| Repository linked | `kimbranny/Balnex-FrontEnd`, both projects, repo root (`rootDirectory` null), same Vercel team | Vercel bot comments on PRs #1/#2 |
+| Branch preview of this branch up to date? | **Yes**: `-mikw` reported "Deployment has completed" for `587d799` (HEAD) and `0ecb656` | GitHub commit statuses |
+| Production branch | **Unknown.** Vercel's default is the repo default branch, `main`; nothing seen suggests it was changed | not visible |
+| Production domain / URL | **Unknown** (not visible from GitHub) | not visible |
+| Commit in Production | **Unknown.** If Production Branch is `main` it is `54a9721` (2026-11-29), which lacks the whole feature set below | inference |
+| Environment variables | **Not visible.** Names the app reads: see `.env.example` / `docs/DEPLOYMENT.md`; all optional | not visible |
+| Network of the preview that produced your failure report | Devnet: Create Pool reached the wallet-signing stage, which happens only after BALNEX's RPC genesis-hash check matched the configured cluster, and the report shows Devnet accounts. This is the **Preview** environment, not necessarily Production | your attached diagnostic |
+
+Feature presence, `main` (`54a9721`) vs `feature/balnex-functional-platform` (checked by file existence, not behaviour):
+network guard `network.js`, token creation module, metadata `tokenMetadata.js`, wallet scan `walletScan.js`, pool discovery `poolDiscovery.js`,
+pool recovery `poolRecovery.js`, `addLiquidity.js`, `removeLiquidity.js`, `liquidityGuard.js`, signing diagnostics `txDiagnostics.js` /
+`walletSelfTest.js`, `configCheck.js`, CI workflow, `.oxlintrc.json`: **all absent from `main`, all present on the feature branch.**
+Present on both: `txRunner.js`, `pools.js`, `market.js` (Trending), `launch.js`. Code being deployed says nothing about whether it works on-chain.
+
+### Proposed change, **needs your approval** (nothing was changed)
+Goal: make `balnex-front-end-mikw`'s Production serve the feature branch without merging or touching `main`.
+- Option A (least invasive, reversible): Dashboard → `balnex-front-end-mikw` → Deployments → the latest deployment of
+  `feature/balnex-functional-platform` (commit `587d799` or newer) → ⋯ → **Promote to Production**. Production then serves exactly that build; new pushes to
+  the branch do not update it, and it is replaced by the next `main` push if Production Branch is still `main`.
+- Option B: Settings → Git → **Production Branch** = `feature/balnex-functional-platform`. Every push to that branch then goes live automatically.
+- Option C (permanent): decide the merge of the feature branch into `main` (diverged, 14 ahead / 19 behind, so a real merge decision), then deploy `main`.
+Before either: in Settings → Environment Variables, check (names only) that **Production** has `VITE_SOLANA_CLUSTER=devnet`, and no `VITE_PINATA_JWT` unless you accept the exposure.
+
 Evidence available without access to the Vercel dashboard is limited to what GitHub shows. **Nothing was changed, disconnected or deleted.**
 
 ## What the evidence shows
