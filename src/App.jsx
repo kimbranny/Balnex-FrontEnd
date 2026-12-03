@@ -23,7 +23,7 @@ import Liquidity from "./pages/Liquidity";
 import LaunchCard from "./components/LaunchCard";
 import { getActiveLaunch, startLaunch, useActiveLaunch } from "./lib/launch";
 import { createMetadataInstruction, readMetadata } from "./lib/metadata";
-import { dataUrlToImage, markUploadUsed, prepareMetadata, validateImage, verifyTokenMetadata } from "./lib/tokenMetadata";
+import { dataUrlToImage, markUploadUsed, metadataDropProblem, prepareMetadata, validateImage, verifyTokenMetadata } from "./lib/tokenMetadata";
 import { MAX_NAME_BYTES, MAX_SYMBOL_BYTES } from "./lib/metadataCodec";
 import Manage from "./pages/Manage";
 import Trending from "./pages/Trending";
@@ -455,6 +455,8 @@ export default function App() {
           });
           if (sim.value.err) {
             console.warn("Simulation with metadata failed; creating without metadata.", sim.value.err, sim.value.logs);
+            const blocked = metadataDropProblem({ mintAuthority });
+            if (blocked) throw Object.assign(new Error(blocked), { details: { preformatted: true, submitted: false } });
             transaction.instructions = transaction.instructions.filter((ix) => ix !== metadataInstruction);
             metadataAttached = false;
             notify(
@@ -466,6 +468,7 @@ export default function App() {
             metadataUri = "";
           }
         } catch (simErr) {
+          if (simErr?.details?.preformatted) throw simErr; // the metadata-drop stop above, not an RPC problem
           console.warn("Simulation unavailable; keeping metadata instruction.", simErr);
         }
       }

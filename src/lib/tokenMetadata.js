@@ -242,3 +242,13 @@ export async function verifyTokenMetadata({ mint, expected }, { readMetadata, fe
   if (jsonProblems.length) return { state: "mismatch", problems: jsonProblems, uri: onChain.uri };
   return { state: "verified", uri: onChain.uri, problems: [] };
 }
+
+// If the metadata instruction can't be included (for example the network can't simulate it), the token may
+// only be created without metadata when that can still be fixed later. Revoking the mint authority is permanent,
+// and Token Metadata can only be created by the mint authority, so that combination would leave the token without
+// a name or logo forever. Returns a message to stop with ("" = safe to continue without metadata).
+export function metadataDropProblem({ mintAuthority }) {
+  return mintAuthority === "revoke"
+    ? "On-chain metadata couldn't be attached on this network. Because you chose to revoke the mint authority, which can't be undone and is needed to add metadata later, nothing was sent. Keep the mint authority for now (you can revoke it later in My Tokens), or try again."
+    : "";
+}
