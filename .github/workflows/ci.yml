@@ -1,0 +1,40 @@
+# Reproducible verification: clean install from the lockfile, lint, production build, full test suite.
+# No secrets are used or needed (the build runs with default, public configuration), so it is safe for pull requests.
+# A green run proves the app installs, lints, builds and passes its offline tests. It does NOT prove Phantom signing
+# or any live Solana transaction works.
+name: CI
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install (exactly the lockfile)
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Production build (Vite)
+        run: npm run build
+      - name: Add esbuild for the UI render tests (not saved to package.json or the lockfile)
+        run: npm install --no-save --no-package-lock esbuild@0.28.2
+      - name: Tests (a skipped UI suite counts as a failure here)
+        run: npm test
+        env:
+          BALNEX_REQUIRE_UI_TESTS: "1"

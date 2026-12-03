@@ -13,7 +13,7 @@ const WRAP = 2_039_280n + 465_000_000n;
 const names = ["WALLET", "TEMPW", "TOKACCT", SYS, TOKEN, CPMM];
 const altKeys = Array.from({ length: 19 }, (_, i) => (i === 3 ? "TOKENMINT" : i === 4 ? WSOL : `ALT${i}`));
 const all = [...names, ...altKeys].map(k);
-const mkMsg = ({ amountA = 900_000_000_000n, amountB = 465_000_000n, mintOrder = "tokenFirst", idxOut = [] } = {}) => {
+const mkMsg = ({ amountA = 900_000_000_000n, amountB = 465_000_000n, mintOrder = "tokenFirst", idxOut = [], wrap = WRAP } = {}) => {
   const create = [...INIT, ...le(amountA), ...le(amountB), ...le(0)];
   // CPMM account list: wallet, config, authority, pool, mintA, mintB, lpMint, ...
   const idx = [0, 6, 7, 8, mintOrder === "tokenFirst" ? 9 : 10, mintOrder === "tokenFirst" ? 10 : 9, 11, 2, 1, 12, 13, 14, 15, 16, 17, 4, 4, 4, 3, 3];
@@ -24,7 +24,7 @@ const mkMsg = ({ amountA = 900_000_000_000n, amountB = 465_000_000n, mintOrder =
     isAccountSigner: (i) => i === 0,
     isAccountWritable: (i) => i < 3 || i >= 6 && i < 12,
     compiledInstructions: [
-      { programIdIndex: 3, accountKeyIndexes: [0, 1], data: Uint8Array.from([3, 0, 0, 0, ...Array(32).fill(7), ...le(3), ...seed, ...le(WRAP), ...le(165), ...Array(32).fill(9)]) },
+      { programIdIndex: 3, accountKeyIndexes: [0, 1], data: Uint8Array.from([3, 0, 0, 0, ...Array(32).fill(7), ...le(3), ...seed, ...le(wrap), ...le(165), ...Array(32).fill(9)]) },
       { programIdIndex: 4, accountKeyIndexes: [1, 9], data: Uint8Array.from([1]) },
       { programIdIndex: 5, accountKeyIndexes: idx, data: Uint8Array.from(create) },
       { programIdIndex: 4, accountKeyIndexes: [1, 0, 0], data: Uint8Array.from([9]) },
@@ -36,6 +36,7 @@ const addrs = () => altKeys.map(k);
 const conn = (o = {}) => ({
   getAddressLookupTable: async () => o.noTable ? { value: null } : ({ value: { state: { addresses: o.short ? addrs().slice(0, 3) : addrs(), deactivationSlot: o.deactivated ? 5n : 18446744073709551615n, lastExtendedSlot: 10, authority: null } } }),
   getAccountInfo: async () => o.noTable ? null : ({ owner: k(o.badOwner ? "Other" : "AddressLookupTab1e1111111111111111111111111") }),
+  getMinimumBalanceForRentExemption: async () => { if (o.rentThrows) throw new Error("rent rpc down"); return o.rent ?? 2_039_280; },
   getFeeForMessage: async () => { if (o.feeThrows) throw new Error("fee rpc down"); return { value: o.feeNull ? null : 5000 }; },
 });
 const tx = (m) => ({ version: 0, message: m, serialize: () => new Uint8Array(759) });
@@ -63,4 +64,11 @@ const run = (o = {}, c = {}, e = exp) => D.describeTransaction(conn(c), tx(mkMsg
 { const r = await run({}, { feeThrows: true }); t.ok("fee estimate failure is recorded, not hidden", r.rpcFeeEstimate.ok === false && /fee rpc down/.test(r.rpcFeeEstimate.error)); }
 { const r = await run({}, { feeNull: true }); t.ok("null fee estimate is recorded as not ok", r.rpcFeeEstimate.ok === false); }
 { const r = await D.describeTransaction(conn(), { version: "legacy" }, {}); t.ok("a non-V0 / malformed transaction yields an error field, not an exception", typeof r.error === "string"); }
+{ // Regression: a real failure report showed the SDK funding the wrapped-SOL account with deposit + 754475, while the
+  // diagnostic assumed a hard-coded rent of 2039280 and raised a "wrongly funded" alarm. (Which rent the Devnet RPC
+  // actually reports was not captured in that report; the check must follow the RPC rather than a constant.)
+  const r = await run({ wrap: 465_000_000n + 754_475n }, { rent: 754_475 });
+  t.ok("wrapped-SOL funding is judged against the RPC's CURRENT rent minimum (no false alarm when rent changed)", r.consistencyProblems.length === 0 && r.rentMinimumForTokenAccount === "754475"); }
+{ const r = await run({}, { rent: 754_475 }); t.ok("funding that doesn't match the RPC's rent minimum is still reported", r.consistencyProblems.some((p) => /wrapped-SOL account is funded/.test(p) && /rent minimum of 754475/.test(p))); }
+{ const r = await run({ wrap: 1n }, { rentThrows: true }); t.ok("if the rent minimum can't be read the funding comparison is skipped, not guessed; the rest still runs", r.rentMinimumForTokenAccount === null && !r.consistencyProblems.some((p) => /wrapped-SOL/.test(p))); }
 process.exit(t.done("txDiagnostics (fake message)") ? 1 : 0);

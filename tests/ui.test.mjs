@@ -8,8 +8,9 @@ import { loadHarness } from "./ui/harness.mjs";
 
 const harness = await loadHarness();
 if (!harness) {
-  console.log("SKIPPED ui tests: react, react-dom and esbuild are not installed in this environment (set BALNEX_TOOLS_DIR to a node_modules folder that has them).");
-  process.exit(0);
+  // A skip is NOT a pass: the runner reports it separately, and BALNEX_REQUIRE_UI_TESTS=1 (used in CI) makes it fail.
+  console.log("SKIPPED (not passed): ui tests need react, react-dom and esbuild, which are not installed here. Set BALNEX_TOOLS_DIR to a node_modules folder that has them.");
+  process.exit(process.env.BALNEX_REQUIRE_UI_TESTS === "1" ? 1 : 0);
 }
 const t = makeRunner();
 const dev = await harness.bundle("devnet");

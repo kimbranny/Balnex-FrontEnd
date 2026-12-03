@@ -36,6 +36,8 @@ export function makeRunner() {
     },
     done(label) {
       console.log(`\n${label}: ${pass} passed, ${fail} failed`);
+      // A failing suite must fail the process even when the suite ignores done()'s return value.
+      if (fail > 0) process.exitCode = 1;
       return fail;
     },
   };

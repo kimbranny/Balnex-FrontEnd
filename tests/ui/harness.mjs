@@ -9,7 +9,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 
-const ROOTS = [process.env.BALNEX_TOOLS_DIR, "/opt/npm-tools/node_modules", path.resolve("node_modules")].filter(Boolean);
+// BALNEX_TOOLS_DIR, when set, is the ONLY place searched (so a skip can be reproduced on purpose).
+const ROOTS = process.env.BALNEX_TOOLS_DIR ? [process.env.BALNEX_TOOLS_DIR] : ["/opt/npm-tools/node_modules", path.resolve("node_modules")];
 const find = (name) => ROOTS.map((r) => path.join(r, name)).find((p) => fs.existsSync(path.join(p, "package.json")));
 
 export async function loadHarness() {

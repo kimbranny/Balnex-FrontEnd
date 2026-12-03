@@ -10,7 +10,7 @@ const TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const WSOL = "So11111111111111111111111111111111111111112";
 const U64_MAX = (1n << 64n) - 1n;
 const INIT_DISCRIMINATOR_HEX = "afaf6d1f0d989bed"; // [175,175,109,31,13,152,155,237] = sha256("global:initialize")[:8]
-const WSOL_ACCOUNT_RENT = 2039280n;
+const TOKEN_ACCOUNT_SPACE = 165; // size of a token account; rent for it is read from the RPC, never hard-coded (it changes with the network)
 
 const u64 = (bytes, offset) => {
   let v = 0n;
@@ -58,7 +58,7 @@ function decodeInstruction(ix, index, keys, message, expectedProgramId) {
 }
 
 // Compares the decoded transaction with what the user asked for. Returns a list of mismatches (empty = consistent).
-function compareWithExpected(decoded, expected) {
+function compareWithExpected(decoded, expected, wsolRent) {
   const problems = [];
   if (!expected) return problems;
   const create = decoded.find((d) => d.amountMaxA !== undefined);
@@ -76,8 +76,10 @@ function compareWithExpected(decoded, expected) {
   if (expected.poolId && create.accounts[3]?.pubkey !== expected.poolId) problems.push("The pool address in the transaction differs from the one shown.");
   if (expected.lpMint && create.accounts[6]?.pubkey !== expected.lpMint) problems.push("The LP mint in the transaction differs from the one shown.");
   const wrap = decoded.find((d) => d.lamports !== undefined);
-  if (wrap && BigInt(wrap.lamports) !== BigInt(expected.solRaw) + WSOL_ACCOUNT_RENT) {
-    problems.push(`The temporary wrapped-SOL account is funded with ${wrap.lamports} lamports, expected ${BigInt(expected.solRaw) + WSOL_ACCOUNT_RENT}.`);
+  // The wrapped-SOL account must hold the deposit plus the network's current rent minimum. If the RPC can't tell us
+  // that minimum, this one comparison is skipped rather than guessed.
+  if (wrap && wsolRent !== null && BigInt(wrap.lamports) !== BigInt(expected.solRaw) + wsolRent) {
+    problems.push(`The temporary wrapped-SOL account is funded with ${wrap.lamports} lamports, expected ${BigInt(expected.solRaw) + wsolRent} (deposit plus the network's rent minimum of ${wsolRent}).`);
   }
   return problems;
 }
@@ -129,7 +131,14 @@ export async function describeTransaction(connection, tx, { expectedProgramId, e
     for (let i = 0; i < resolved.length; i += 1) keys.push(resolved.get(i));
     report.accountKeyCounts = { static: staticCount, fromLookupTables: keys.length - staticCount, total: keys.length };
     report.instructions = message.compiledInstructions.map((ix, i) => decodeInstruction(ix, i, keys, message, expectedProgramId));
-    report.consistencyProblems = compareWithExpected(report.instructions, expected);
+    let wsolRent = null;
+    try {
+      wsolRent = BigInt(await connection.getMinimumBalanceForRentExemption(TOKEN_ACCOUNT_SPACE, "confirmed"));
+      report.rentMinimumForTokenAccount = String(wsolRent);
+    } catch {
+      report.rentMinimumForTokenAccount = null;
+    }
+    report.consistencyProblems = compareWithExpected(report.instructions, expected, wsolRent);
     try {
       report.serializedBytes = tx.serialize().length;
     } catch (err) {
