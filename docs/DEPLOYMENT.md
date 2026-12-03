@@ -55,9 +55,13 @@ pushes work either way. Nothing in the repository causes it; it is the sandbox p
 The config file was named `_oxlintrc.json`, which oxlint does not load (it looks for `.oxlintrc.json`). Evidence from the successful
 GitHub Actions run (`npm run lint`, check-run annotations): rules reported as `unicorn(...)` fired, but the config's `plugins` list
 is `["react", "oxc"]`, which would have switched the unicorn plugin off, so the file was **not** loaded and oxlint ran on defaults.
-The file is now `.oxlintrc.json`. Whether it is loaded is checked by the next CI run: with it loaded, the three `unicorn(...)` warnings
-(`prefer-string-starts-ends-with` x2 and `no-useless-fallback-in-spread` in `src/lib/tokenMetadata.js`) should disappear because that
-plugin isn't enabled in the config, and `react/only-export-components` becomes active as a warning. No code was changed to hide a warning.
+The file is now `.oxlintrc.json`. **Confirmed by the next CI run (`0ecb656`)**: it is loaded. The three `unicorn(...)` warnings are gone
+(that plugin isn't in the config), and `react(...)` rules now report: `react(purity)` Trending.jsx:116, `react(only-export-components)` main.jsx:19,
+`react(set-state-in-effect)` useMetric.js:32 and useNetworkCheck.js:20, `react(refs)` useMetric.js:11, and three `react-hooks(exhaustive-deps)`
+in launch.js, plus the two unused-variable warnings in `tests/addLiquidity.test.mjs`. All are warnings; lint still exits 0. None were
+fixed or hidden. One earlier warning, `no-control-regex` at Trending.jsx:32, no longer appears. That line deliberately strips control
+characters, so nothing is lost, but it shows the explicit `plugins` list narrows oxlint's default rule set; adding more plugins
+(for example `"unicorn"`) is your decision.
 
 ## Network safety
 Only the exact value `VITE_SOLANA_CLUSTER=mainnet` selects Mainnet; anything else is Devnet, and a mistyped value shows a "Configuration notice".
