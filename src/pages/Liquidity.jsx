@@ -96,6 +96,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   const [attemptTick, setAttemptTick] = useState(0); // bumps when a withdrawal record changes
   const [showCreate, setShowCreate] = useState(false);
   const verifyRun = useRef(0);
+  const poolBusyRef = useRef(false); // synchronous guard: two quick taps must not start two pool builds/signing prompts
   const launch = useActiveLaunch(owner);
 
   // Lifecycle sync from CHAIN-verified pool data. Creating a pool moves the launch to
@@ -405,6 +406,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     const balance = await connection.getBalance(publicKey, "confirmed");
 
     return {
+      owner, // the wallet this review was built for
       builtAt: Date.now(),
       legacy,
       inspection,
@@ -420,10 +422,14 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   // User-requested retry: rebuilds the pool transaction from fresh chain state and a fresh
   // blockhash and returns to the cost review. Nothing is signed until the user confirms again.
   async function handleRetryBuild({ legacy = false, method = "sign" } = {}) {
-    if (busy) return;
+    if (busy || poolBusyRef.current) return;
+    poolBusyRef.current = true;
     clearFailure();
     setPlan(null);
-    if (!selected) return;
+    if (!selected) {
+      poolBusyRef.current = false;
+      return;
+    }
     setSignMethod(method);
     setBusy(true);
     setStage("Rebuilding from fresh on-chain data…");
@@ -432,12 +438,14 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     } catch (err) {
       fail(err);
     } finally {
+      poolBusyRef.current = false;
       setBusy(false);
       setStage("");
     }
   }
 
   async function handleReviewPool() {
+    if (busy || poolBusyRef.current) return;
     clearFailure();
     setPlan(null);
     setSignMethod("sign");
@@ -451,6 +459,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       return;
     }
 
+    poolBusyRef.current = true;
     setBusy(true);
     setStage("Checking your token and simulating the pool…");
     try {
@@ -459,6 +468,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     } catch (err) {
       fail(err);
     } finally {
+      poolBusyRef.current = false;
       setBusy(false);
       setStage("");
     }
@@ -466,7 +476,13 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
 
   // Step 2: user confirmed the cost. Sign, send, confirm, verify.
   async function handleConfirmPool() {
-    if (!plan) return;
+    if (!plan || busy || poolBusyRef.current) return;
+    // The review was built for one wallet; never sign it for another (or for none).
+    if (!publicKey || plan.owner !== owner) {
+      setPlan(null);
+      return;
+    }
+    poolBusyRef.current = true;
     clearFailure();
     setBusy(true);
     let submittedSaved = false;
@@ -581,6 +597,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       }
       fail(err);
     } finally {
+      poolBusyRef.current = false;
       setBusy(false);
       setStage("");
     }
@@ -743,6 +760,11 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
             <div className="empty-state">
               <strong>No tokens to pool</strong>
               <p>Create a token first, or switch to a wallet that holds one.</p>
+              {excludedCount > 0 && (
+                <p className="helper">
+                  {excludedCount} token{excludedCount === 1 ? "" : "s"} in your wallet can't be pooled here (Token-2022 or not verified). See My Tokens for details.
+                </p>
+              )}
               <button className="primary" type="button" onClick={() => onNavigate("create")}>
                 Create a token <span>→</span>
               </button>

@@ -26,24 +26,39 @@ construction has been changed because of it.
 No mocked test can answer these. Any test that "passes" in this repository only checks BALNEX's own logic.
 
 ## How to run the diagnostic from a phone (no desktop needed)
-The signing test is on the **Liquidity** page under **Wallet signing test (diagnostic, sends nothing)**.
-1. Open the deployed BALNEX site in **Phantom's in-app browser** (Phantom mobile app → Browser tab → enter the site address).
-   A local development server isn't reachable from a phone; the site must be hosted over HTTPS.
-2. Make sure Phantom is set to **Devnet** (in Phantom settings, usually Developer Settings → Testnet Mode, then pick Solana Devnet; menu names vary by version) and connect.
-3. Open Liquidity → expand **Wallet signing test** → **Run wallet signing test**.
-4. Approve each prompt (up to three). Nothing is broadcast and no fee is charged. Cancelling a prompt ends the run as "incomplete".
-5. Copy the result block ("Diagnostics") and send it back, together with the Phantom version and platform (iOS/Android).
-6. Optionally, then try Create Pool once more and copy the failure Diagnostics too (it only signs/sends if you approve).
+The signing test is on the **Liquidity** page under **Wallet signing test (diagnostic, sends nothing)**. It asks the wallet to
+**sign** harmless 1-lamport self-transfers (to your own address) and then throws the signed result away. BALNEX does not
+give that code a send function, so a signature from it cannot reach the network and no fee is charged.
 
-## How to read the three results
-| Legacy | V0 (no table) | V0 + lookup table | Meaning |
+1. Open the **deployed BALNEX site (HTTPS)** inside **Phantom's in-app browser** (Phantom mobile app → Browser tab → enter the
+   site address). A local development server isn't reachable from a phone. In an ordinary mobile browser BALNEX can only sign
+   if Phantom connects to it; whether the connect button hands over to Phantom there has **not been verified** here, so the
+   in-app browser is the reliable route.
+2. Set Phantom to **Devnet** (in Phantom settings, usually Developer Settings → Testnet Mode, then pick Solana Devnet; menu names
+   vary by version) and connect.
+3. Open Liquidity → expand **Wallet signing test** → **Run wallet signing test**.
+4. Approve every prompt (up to three: legacy, V0, V0 with lookup table). Cancelling any prompt ends the run as incomplete.
+5. Copy the whole result block (the "Diagnostics" section) and send it back.
+
+Do **not** use Create Pool as part of this test: if signing succeeded there it would really send a transaction.
+
+## What to capture (especially if a test fails)
+- The full Diagnostics block: for each test the `format`, `result`, `code`, `message` and `errorName`, plus the lookup-table
+  address and whether it was found.
+- Phantom version and platform (iOS or Android) and which browser you used.
+- Which network Phantom shows as selected, and the time of the run.
+- A screenshot of any Phantom error screen.
+
+## How to read the results (and when NOT to conclude anything)
+| Legacy | V0 (no table) | V0 + lookup table | What it does and doesn't tell you |
 |---|---|---|---|
-| signed | signed | **failed** | Phantom can't handle that lookup table (not found on its network, or unsupported). Consistent with the hypothesis. |
-| signed | signed | signed | Wallet and table are fine; `-32603` comes from something specific to the real pool transaction (size, account set, fee estimation). Compare the decoded report. |
-| signed | signed | skipped | The table wasn't found or empty on BALNEX's RPC: the table itself is the first thing to check. |
-| signed | **failed** | n/a | Phantom fails on the V0 format itself (wallet version/platform issue). |
-| failed | failed | n/a | Wallet or its network setting, not the Liquidity transaction. Check Phantom is on Devnet. |
-| cancelled | | | Inconclusive; run again and approve every prompt. |
+| signed | signed | **failed** | Phantom signs plain V0 but not a V0 that uses this table. That **supports** the lookup-table explanation; it is still a small test message, not the real pool transaction, so it is evidence rather than proof. |
+| signed | signed | signed | Phantom can sign V0 with this table. The table is **not shown to be the problem** for such a message. The real 759-byte pool transaction differs (size, account set, fee estimation), so the cause remains open: compare it with the decoded report. |
+| signed | signed | skipped | The table wasn't found on BALNEX's RPC (or is empty). That is a finding about the RPC/network, not about Phantom. |
+| signed | **failed** | not run | Phantom fails on the V0 format itself (wallet version/platform). |
+| failed | failed | not run | Wallet or its network setting; check Phantom is on Devnet. Says nothing about the pool transaction. |
+| any cancelled, or a mix of unexpected results | | | **Inconclusive.** Run again and approve every prompt. No cause should be named from it. |
+A single run on one phone and one Phantom version also can't show the result holds on other versions or platforms.
 
 ## What would justify changing transaction construction
 Only a result from the table above. In particular, do **not** fall back to a legacy transaction blindly: it loses the table, may
