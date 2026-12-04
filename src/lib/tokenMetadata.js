@@ -6,18 +6,17 @@
 // This is what Phantom and explorers read. BALNEX creates classic SPL Token mints only; Token-2022 uses a
 // different (native metadata extension) mechanism and is not produced or touched here.
 //
-// Storage: Pinata IPFS pinning (POST https://api.pinata.cloud/pinning/pinFileToIPFS, multipart `file`,
-// `Authorization: Bearer <JWT>`, response `IpfsHash`; see docs.pinata.cloud). IPFS is content-addressed, so the
-// URI never changes; the content stays available only while it is pinned (the provider account stays active).
-// That is durable, but it is not Arweave-style pay-once permanence, and this file does not claim otherwise.
-// The JWT comes from configuration (VITE_PINATA_JWT); anything in a browser bundle is visible to visitors, so
-// use a scoped, revocable key.
+// Storage: Pinata IPFS pinning, done by BALNEX's own serverless function (/api/upload-metadata, server/uploadMetadata.js).
+// The browser never holds a Pinata key: it sends the image / text fields to that endpoint and gets back a content ID.
+// IPFS is content-addressed, so the URI never changes; the content stays available only while it is pinned (the
+// provider account stays active). That is durable, but it is not Arweave-style pay-once permanence, and this file
+// does not claim otherwise.
 
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
 export const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 export const MAX_URI_BYTES = 200;
 export const MAX_DESCRIPTION_CHARS = 500;
-export const PINATA_ENDPOINT = "https://api.pinata.cloud/pinning/pinFileToIPFS";
+export const UPLOAD_ENDPOINT = "/api/upload-metadata";
 const CACHE_KEY = "balnex:metadata-uploads:v1";
 const enc = new TextEncoder();
 
@@ -95,37 +94,66 @@ export class UploadError extends Error {
   constructor(kind, message) {
     super(message);
     this.name = "UploadError";
-    this.kind = kind; // "auth" | "rate_limit" | "rejected" | "network" | "bad_response"
+    this.kind = kind; // "auth" | "rate_limit" | "rejected" | "network" | "bad_response" | "not_configured"
   }
 }
 
-export async function pinFile({ bytes, mime, filename, jwt, fetchImpl = globalThis.fetch, timeoutMs = 60000 }) {
-  if (!jwt) throw new UploadError("auth", "Image storage isn't configured.");
-  const form = new FormData();
-  form.append("file", new Blob([bytes], { type: mime }), filename);
-  form.append("pinataMetadata", JSON.stringify({ name: filename }));
+export function bytesToBase64(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+// Asks the server whether uploads are set up. "ready" | "off" (the endpoint is missing or says it isn't configured) |
+// "unknown" (couldn't reach it). Never reveals anything about the key.
+export async function checkStorage({ fetchImpl = globalThis.fetch, timeoutMs = 8000 } = {}) {
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetchImpl(UPLOAD_ENDPOINT, { method: "GET", signal: controller?.signal });
+    if (!res.ok) return "off";
+    const body = await res.json().catch(() => null);
+    return body && body.configured === true ? "ready" : "off";
+  } catch {
+    return "unknown";
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// Sends one upload request to BALNEX's server and returns the content ID it pinned. `payload` is the request body.
+async function callUpload(payload, { fetchImpl = globalThis.fetch, timeoutMs = 30000 } = {}) {
   const controller = typeof AbortController === "function" ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   let response;
   try {
-    response = await fetchImpl(PINATA_ENDPOINT, { method: "POST", headers: { Authorization: `Bearer ${jwt}` }, body: form, signal: controller?.signal });
+    response = await fetchImpl(UPLOAD_ENDPOINT, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: controller?.signal });
   } catch (err) {
-    throw new UploadError("network", err?.name === "AbortError" ? "The upload timed out. Check your connection and try again." : "Couldn't reach the storage provider. Check your connection and try again.");
+    throw new UploadError("network", err?.name === "AbortError" ? "The upload timed out. Check your connection and try again." : "Couldn't reach the upload service. Check your connection and try again.");
   } finally {
     if (timer) clearTimeout(timer);
   }
-  if (response.status === 401 || response.status === 403) throw new UploadError("auth", "The storage provider rejected the site's upload key. The site owner needs to check it.");
-  if (response.status === 429) throw new UploadError("rate_limit", "The storage provider is rate-limiting uploads. Wait a minute and try again.");
-  if (!response.ok) throw new UploadError("rejected", `The storage provider refused the upload (status ${response.status}).`);
-  let body;
+  let body = null;
   try {
     body = await response.json();
   } catch {
-    throw new UploadError("bad_response", "The storage provider's reply couldn't be read.");
+    // handled below
   }
-  if (!isCid(body?.IpfsHash)) throw new UploadError("bad_response", "The storage provider didn't return a valid content ID.");
-  return body.IpfsHash;
+  if (!response.ok) {
+    const code = body?.error?.code;
+    const message = typeof body?.error?.message === "string" ? body.error.message : "";
+    if (code === "not_configured") throw new UploadError("not_configured", "Logo and metadata storage isn't set up on this site.");
+    if (code === "rate_limited" || code === "upstream_rate_limit" || response.status === 429) throw new UploadError("rate_limit", message || "Too many uploads right now. Wait a few minutes and try again.");
+    if (code === "upstream_auth") throw new UploadError("auth", message || "The site's storage key was rejected. The site owner needs to check it.");
+    if (response.status === 404) throw new UploadError("not_configured", "Logo and metadata storage isn't available on this site.");
+    throw new UploadError("rejected", message || `The upload was refused (status ${response.status}).`);
+  }
+  if (!isCid(body?.cid)) throw new UploadError("bad_response", "The upload service didn't return a valid content ID.");
+  return body.cid;
 }
+
+export const uploadImage = ({ bytes, mime, filename }, opts) => callUpload({ kind: "image", mime, filename, data: bytesToBase64(bytes) }, opts);
+export const uploadMetadataJson = ({ name, symbol, description, imageUri, imageMime }, opts) => callUpload({ kind: "json", name, symbol, description, imageUri: imageUri || undefined, imageMime: imageMime || undefined }, opts);
 
 // ---------- upload cache (recovery) ----------
 // Remembers what was already uploaded for identical inputs, so a retry after a failed transaction reuses it
@@ -162,7 +190,7 @@ export async function sha256Hex(parts) {
 }
 
 // Uploads the logo (if any) and the metadata JSON, returning the URI to store on-chain.
-//   config: { jwt, gateway }    input: { image (data URL | null), name, symbol, description }
+//   config: { gateway }    input: { image (data URL | null), name, symbol, description }
 // Throws an Error (UploadError for provider problems) with a message safe to show. Already-uploaded parts are
 // cached, so retrying after a failure never re-uploads them.
 export async function prepareMetadata({ image, name, symbol, description = "" }, config, { fetchImpl, onProgress = () => {} } = {}) {
@@ -182,7 +210,7 @@ export async function prepareMetadata({ image, name, symbol, description = "" },
   if (img && !imageUri) {
     onProgress("Uploading your logo…");
     const ext = img.mime === "image/png" ? "png" : img.mime === "image/webp" ? "webp" : "jpg";
-    const cid = await pinFile({ bytes: img.bytes, mime: img.mime, filename: `${String(symbol).replace(/[^A-Za-z0-9_-]/g, "") || "logo"}.${ext}`, jwt: config.jwt, fetchImpl });
+    const cid = await uploadImage({ bytes: img.bytes, mime: img.mime, filename: `${String(symbol).replace(/[^A-Za-z0-9_-]/g, "") || "logo"}.${ext}` }, { fetchImpl });
     imageUri = gatewayUrl(config.gateway, cid);
     saveCachedUpload(imageKey, { imageUri });
   }
@@ -191,8 +219,8 @@ export async function prepareMetadata({ image, name, symbol, description = "" },
   if (problems.length) throw new Error(problems.join(" "));
 
   onProgress("Saving your token details…");
-  const jsonBytes = enc.encode(JSON.stringify(json));
-  const cid = await pinFile({ bytes: jsonBytes, mime: "application/json", filename: `${String(symbol).replace(/[^A-Za-z0-9_-]/g, "") || "token"}.json`, jwt: config.jwt, fetchImpl });
+  // The server builds and pins the JSON itself from these fields; `json` above is what it should produce.
+  const cid = await uploadMetadataJson({ name: json.name, symbol: json.symbol, description: json.description, imageUri, imageMime: img?.mime }, { fetchImpl });
   const uri = gatewayUrl(config.gateway, cid);
   if (enc.encode(uri).length > MAX_URI_BYTES) throw new Error("The metadata address is too long for on-chain storage. Use a shorter IPFS gateway address.");
   saveCachedUpload(key, { metadataUri: uri, imageUri });

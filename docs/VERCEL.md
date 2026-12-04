@@ -27,7 +27,7 @@ Goal: make `balnex-front-end-mikw`'s Production serve the feature branch without
   the branch do not update it, and it is replaced by the next `main` push if Production Branch is still `main`.
 - Option B: Settings → Git → **Production Branch** = `feature/balnex-functional-platform`. Every push to that branch then goes live automatically.
 - Option C (permanent): decide the merge of the feature branch into `main` (diverged, 14 ahead / 19 behind, so a real merge decision), then deploy `main`.
-Before either: in Settings → Environment Variables, check (names only) that **Production** has `VITE_SOLANA_CLUSTER=devnet`, and no `VITE_PINATA_JWT` unless you accept the exposure.
+Before either: in Settings → Environment Variables, check (names only) that **Production** has `VITE_SOLANA_CLUSTER=devnet`, and no `VITE_PINATA_JWT` (uploads now use the server-side `PINATA_JWT`; see `docs/DEPLOYMENT.md`).
 
 Evidence available without access to the Vercel dashboard is limited to what GitHub shows. **Nothing was changed, disconnected or deleted.**
 
@@ -56,7 +56,7 @@ you have decided which code is meant to go live (that is a product decision; it 
    **Settings → Environment Variables** (write down the *names* per environment; compare the two projects; don't copy values into chat).
 2. Choose the canonical project (the one holding your public domain; otherwise `balnex-front-end`).
 3. Make its environment variables complete: at least `VITE_SOLANA_CLUSTER` (`devnet` until launch), `VITE_SOLANA_RPC` for
-   any Mainnet use, and `VITE_PINATA_JWT` only if you accept the exposure described in `docs/DEPLOYMENT.md`.
+   any Mainnet use, and, for logo upload, the server-side `PINATA_JWT` (never `VITE_PINATA_JWT`; see `docs/DEPLOYMENT.md`).
 4. In the other project: **Settings → Git → Disconnect** (reversible; the project and its history remain). Wait a few days, then delete it if nothing needs it.
 5. Decide, with me, what `main` should contain (merge the feature branch, or retarget the Production Branch), then redeploy production and confirm its commit SHA.
 6. If either project ever had a real `VITE_PINATA_JWT`, revoke and rotate it in Pinata (see `docs/DEPLOYMENT.md`).

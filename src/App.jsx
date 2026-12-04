@@ -16,7 +16,8 @@ import {
 } from "@solana/spl-token";
 import { Keypair, PublicKey, SystemProgram, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { useToast } from "./components/Toast";
-import { CLUSTER, IPFS_GATEWAY, METADATA_STORAGE_CONFIGURED, PINATA_JWT } from "./config";
+import { CLUSTER, IPFS_GATEWAY } from "./config";
+import { useMetadataStorage } from "./lib/useMetadataStorage";
 import { explorerAddress, explorerTx, friendlyError, saveLocalToken, shorten } from "./lib/utils";
 import { useWalletTokens } from "./lib/useWalletTokens";
 import Liquidity from "./pages/Liquidity";
@@ -161,6 +162,7 @@ export default function App() {
   const [createError, setCreateError] = useState("");
   const [createProgress, setCreateProgress] = useState("");
   const [uploadFailed, setUploadFailed] = useState(false);
+  const storageState = useMetadataStorage();
   const skipUploadRef = useRef(false);
   const [createdToken, setCreatedToken] = useState(null);
 
@@ -316,11 +318,11 @@ export default function App() {
       let logoUri = "";
       const skipUpload = skipUploadRef.current;
       skipUploadRef.current = false;
-      if (METADATA_STORAGE_CONFIGURED && !skipUpload && (image || description.trim())) {
+      if (storageState !== "off" && !skipUpload && (image || description.trim())) {
         try {
           const prepared = await prepareMetadata(
             { image, name: name.trim(), symbol, description },
-            { jwt: PINATA_JWT, gateway: IPFS_GATEWAY },
+            { gateway: IPFS_GATEWAY },
             { onProgress: setCreateProgress }
           );
           metadataUri = prepared.uri;
@@ -906,7 +908,7 @@ export default function App() {
                     </label>
                     <input id="token-logo" type="file" accept="image/png,image/jpeg,image/webp" onChange={handleImage} hidden />
                     <small className="helper">
-                      {METADATA_STORAGE_CONFIGURED
+                      {storageState !== "off"
                         ? "Your logo is uploaded to IPFS when you create the token and linked from the token's on-chain metadata, so wallets and explorers can show it."
                         : "Logo hosting isn't set up on this site, so your logo is only a preview inside BALNEX. It is not saved and wallets won't show it."}
                     </small>

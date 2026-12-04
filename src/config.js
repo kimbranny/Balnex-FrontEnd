@@ -35,10 +35,9 @@ export const AUTHORITY_FEE_SOL = import.meta.env.VITE_AUTHORITY_FEE_SOL || "0.1"
 export const TREASURY_WALLET = (import.meta.env.VITE_TREASURY_WALLET || "").trim();
 export const MAINNET_FEES_ENABLED = import.meta.env.VITE_ENABLE_MAINNET_FEES === "true";
 
-// Token logo + metadata hosting (optional). Without a key, new tokens get on-chain name/symbol only and the
-// logo stays inside BALNEX. See .env.example for the trade-offs of putting a key in a browser app.
-//   VITE_PINATA_JWT     Pinata API key (JWT). Use a key scoped to pinFileToIPFS only, with a limited number of uses.
+// Token logo + metadata hosting (optional). Uploads go through BALNEX's own serverless function
+// (/api/upload-metadata), which holds the Pinata key server-side in the PINATA_JWT environment variable. No key is
+// ever read here or compiled into the site. Whether uploads are set up is asked of the server at runtime
+// (src/lib/useMetadataStorage.js). See .env.example and docs/DEPLOYMENT.md.
 //   VITE_IPFS_GATEWAY   https gateway used to build the on-chain URI (default https://ipfs.io/ipfs/)
-export const PINATA_JWT = (import.meta.env.VITE_PINATA_JWT || "").trim();
 export const IPFS_GATEWAY = (import.meta.env.VITE_IPFS_GATEWAY || "https://ipfs.io/ipfs/").trim();
-export const METADATA_STORAGE_CONFIGURED = Boolean(PINATA_JWT);

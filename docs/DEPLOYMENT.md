@@ -30,21 +30,39 @@ is production and disconnect the other, or they will each need the same environm
 `VITE_SOLANA_CLUSTER` (`devnet` default; anything other than exactly `mainnet` means Devnet, which is the safe direction),
 `VITE_SOLANA_RPC` (default is Solana's public endpoint for the chosen cluster: rate-limited, so set a private RPC for Mainnet),
 `VITE_AUTHORITY_FEE_SOL`, `VITE_TREASURY_WALLET` (no default; paid revocation stays disabled until set),
-`VITE_ENABLE_MAINNET_FEES` (fees blocked on Mainnet unless `true`), `VITE_TRENDING_*`, `VITE_PINATA_JWT`, `VITE_IPFS_GATEWAY`.
+`VITE_ENABLE_MAINNET_FEES` (fees blocked on Mainnet unless `true`), `VITE_TRENDING_*`, `VITE_IPFS_GATEWAY`.
+One **server-side** variable, `PINATA_JWT` (no `VITE_` prefix), enables logo and metadata upload; see the next section.
 Missing variables fall back to Devnet, no fees, no logo upload: none of the defaults moves real funds.
-All `VITE_*` values are compiled into the public JavaScript.
+All `VITE_*` values are compiled into the public JavaScript. `PINATA_JWT` is not: only the serverless function reads it.
 
-## Pinata key exposure (needs your decision)
-`VITE_PINATA_JWT` is bundled into the site, and this repository and the Vercel deployments are public, so **anyone can read the
-key from the downloaded JavaScript** and use it until it is revoked (uploading files against your Pinata quota, or filling it).
-It cannot pin or delete anything beyond what the key's scope allows, so the damage is bounded by how the key is scoped.
-Mitigations that cost nothing:
-1. Create the key with only the `pinFileToIPFS` permission, a small maximum number of uses, and (if offered) a short expiry; rotate it when it runs out.
-2. Leave it unset on any deployment that doesn't need uploads (tokens then get on-chain name and symbol only).
-3. Treat it as disposable: never reuse a key that has broader rights.
-Lower-risk designs, **not implemented, and each needs your approval**: a small serverless function (Vercel's free tier
-includes some) that holds the real key server-side and returns a short-lived upload URL or does the pinning, with basic rate
-limiting; or having the person supply their own Pinata key in the browser for their own uploads.
+## Logo and metadata upload (server-side Pinata key)
+The browser never holds a Pinata key. Creating a token with a logo sends the image and text to BALNEX's own serverless function,
+`api/upload-metadata.js` (logic in `server/uploadMetadata.js`), which pins to Pinata with the key from the **`PINATA_JWT`**
+environment variable and returns only the content ID. The page asks `GET /api/upload-metadata` whether uploads are set up
+(`{ "configured": true|false }`; it never reveals the key). With no key, tokens still get on-chain name and symbol, and the Create
+page says the logo isn't saved.
+
+**Set it up (exact steps)**
+1. Pinata dashboard → API Keys → New Key. Under permissions, enable **only `pinFileToIPFS`** (no admin, no unpin, no JSON endpoints).
+   Optionally set a maximum number of uses and a short expiry. Copy the JWT once (it is shown only once). Don't paste it into chat, issues or commits.
+2. Vercel → the project (`balnex-front-end-mikw`) → Settings → Environment Variables → Add:
+   - Name: `PINATA_JWT` (exactly; **no `VITE_` prefix**), Value: the JWT, toggle **Sensitive** on.
+   - Environments: tick **Production** and **Preview** (a preview used for testing needs it too).
+3. If `VITE_PINATA_JWT` exists in either Vercel project, delete it. If a real key was ever stored there, it was public: revoke it in Pinata.
+4. Redeploy (Deployments → ⋯ → Redeploy). Environment variable changes apply only to new deployments.
+5. Optional hard rate limit: Vercel → Firewall → Rules → add a rate-limit rule for path `/api/upload-metadata` (for example 12 requests per 10 minutes per IP).
+   The function has its own best-effort limit, but it is per server instance and in memory, so a Vercel rule is the dependable one.
+6. Check: open `https://<your-deployment>/api/upload-metadata` in a browser. `{"configured":true}` means the variable reached the function.
+   Then create a Devnet token with a logo and confirm the result in Phantom. **Neither step has been done yet; this repository's tests are mocked.**
+
+**What the function enforces:** same-origin requests only; JSON bodies only; PNG/JPEG/WEBP identified from the file's bytes, at most 2 MB;
+name ≤ 32 bytes, symbol ≤ 10 bytes, description ≤ 500 characters, no control characters; the metadata JSON is built server-side from those fields
+(the browser cannot make it pin arbitrary content); 12 uploads per visitor and 240 in total per 10 minutes per server instance; a 9-second limit on Pinata;
+errors are reduced to short safe messages (Pinata's replies are never forwarded; an unexpected error logs only its type).
+
+**Known limits:** the in-memory limiter resets when an instance restarts and isn't shared between instances; a script outside a browser can forge the
+`Origin` header, which is what the size caps, the limiter and the optional Firewall rule are for. Anyone can still use the endpoint within those limits, spending your Pinata quota.
+`vite dev` has no `/api`, so uploads show as unavailable locally (use `vercel dev` with a `.env` containing `PINATA_JWT`, or test on a deployment).
 
 ## Why `origin` reverts between sessions
 `.git/config` is rewritten when a session resumes (its modification time equals the resume time), restoring the original
