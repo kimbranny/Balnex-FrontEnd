@@ -25,6 +25,8 @@ export const RATE_LIMIT = { windowMs: 10 * 60 * 1000, perVisitor: 12, global: 24
 const bytesOf = (s) => new TextEncoder().encode(s).length;
 // Control characters (other than ordinary space) have no place in a token name, symbol or description.
 const hasControl = (s) => /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(s);
+// Name and symbol are single-line: tabs and line breaks are refused as well (the description may keep line breaks).
+const hasAnyControl = (s) => /[\u0000-\u001f\u007f]/.test(s);
 
 export class RequestError extends Error {
   constructor(status, code, message) {
@@ -89,13 +91,13 @@ export function parseImageRequest(body) {
 }
 
 export function parseJsonRequest(body) {
-  const text = (v, label) => {
+  const text = (v, label, singleLine = false) => {
     if (typeof v !== "string") throw new RequestError(400, "bad_fields", `${label} must be text.`);
-    if (hasControl(v)) throw new RequestError(400, "bad_fields", `${label} contains characters that aren't allowed.`);
+    if (singleLine ? hasAnyControl(v) : hasControl(v)) throw new RequestError(400, "bad_fields", `${label} contains characters that aren't allowed.`);
     return v;
   };
-  const name = text(body.name, "The token name").trim();
-  const symbol = text(body.symbol, "The token symbol").trim();
+  const name = text(body.name, "The token name", true).trim();
+  const symbol = text(body.symbol, "The token symbol", true).trim();
   const description = body.description === undefined ? "" : text(body.description, "The description").trim();
   if (!name || bytesOf(name) > MAX_NAME_BYTES) throw new RequestError(400, "bad_fields", `The token name is required and can be at most ${MAX_NAME_BYTES} bytes.`);
   if (!symbol || bytesOf(symbol) > MAX_SYMBOL_BYTES) throw new RequestError(400, "bad_fields", `The token symbol is required and can be at most ${MAX_SYMBOL_BYTES} bytes.`);

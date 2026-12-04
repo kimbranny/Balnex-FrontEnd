@@ -109,8 +109,9 @@ const jsonBody = (o = {}) => ({ kind: "json", name: "Moon Dog", symbol: "MOONDOG
   t.ok("name over 32 bytes and symbol over 10 bytes refused (same limits as the chain)", (await bad({ name: "x".repeat(33) })).status === 400 && (await bad({ symbol: "x".repeat(11) })).status === 400 && (await bad({ name: "é".repeat(17) })).status === 400);
   t.ok("description over 500 characters refused", (await bad({ description: "x".repeat(501) })).status === 400);
   t.ok("control characters refused", (await bad({ name: "a\u0000b" })).status === 400 && (await bad({ description: "a\u0007" })).status === 400);
+  t.ok("name and symbol must be single-line (tab/line breaks refused); the description may keep line breaks", (await bad({ name: "a\nb" })).status === 400 && (await bad({ symbol: "A\tB" })).status === 400 && (await bad({ name: "a\rb" })).status === 400 && (await bad({ description: "line one\nline two" })).status === 200);
   t.ok("image address must be an https IPFS address", (await bad({ imageUri: "http://ipfs.io/ipfs/" + CID_IMG })).status === 400 && (await bad({ imageUri: "https://evil.example/x.png" })).status === 400 && (await bad({ imageUri: "javascript:alert(1)" })).status === 400 && (await bad({ imageUri: `https://a.b/c d/${CID_IMG}` })).status === 400 && (await bad({ imageUri: "https://" + "a".repeat(200) + "/" + CID_IMG })).status === 400);
-  t.ok("none of the invalid metadata reached the provider", fetchImpl.calls.length === 0); }
+  t.ok("none of the invalid metadata reached the provider (only the one valid multi-line description did)", fetchImpl.calls.length === 1, `calls=${fetchImpl.calls.length}`); }
 
 // ---------- provider failures and secrecy ----------
 { const cases = [[{ status: 401 }, 502, "upstream_auth"], [{ status: 403 }, 502, "upstream_auth"], [{ status: 429 }, 503, "upstream_rate_limit"], [{ status: 500 }, 502, "upstream_error"], [{ badJson: true }, 502, "upstream_bad_reply"], [{ body: { IpfsHash: "nope" } }, 502, "upstream_bad_reply"], [{ throw: "boom" }, 504, "upstream_unreachable"], [{ throw: "aborted", name: "AbortError" }, 504, "upstream_unreachable"]];
