@@ -150,6 +150,8 @@ async function trySign({ connection, publicKey, signTransaction, format, lookupT
       }
       instruction.keys.push({ pubkey: extra, isSigner: false, isWritable: false });
       out.lookupTable = lookupTable.toBase58();
+      out.lookupAccount = extra.toBase58(); // the account that is resolved from the table (index 0)
+      out.lookupAccountIndex = 0;
     }
     const message = new TransactionMessage({ payerKey: publicKey, recentBlockhash: blockhash, instructions: [instruction] });
     const tx = new VersionedTransaction(
@@ -160,6 +162,12 @@ async function trySign({ connection, publicKey, signTransaction, format, lookupT
       out.message = "The compiled message did not use the lookup table, so this test would not be meaningful.";
       return out;
     }
+    out.compiled = {
+      version: tx.version,
+      staticAccountKeys: tx.message.staticAccountKeys?.length ?? null,
+      lookups: (tx.message.addressTableLookups || []).map((l) => ({ table: l.accountKey?.toBase58?.(), writableIndexes: [...l.writableIndexes], readonlyIndexes: [...l.readonlyIndexes] })),
+      bytes: (() => { try { return tx.serialize().length; } catch { return null; } })(),
+    };
     out.checked = assertHarmless(tx, publicKey, format, lookupTable); // throws (and the wallet is not asked) if anything differs
     out.method = "signTransaction";
     const signed = await signTransaction(tx);
