@@ -930,8 +930,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       <details className="diagnostics">
         <summary>Wallet signing test (diagnostic, sends nothing)</summary>
         <p className="muted">
-          Asks your wallet to sign two harmless 1-lamport self-transfers on {clusterLabel(CLUSTER)}, one legacy and one V0, plus a third V0 that uses
-          Raydium's Devnet lookup table. They are never broadcast. You will see up to three approval prompts and no fee is charged.
+          Asks your wallet to sign three harmless 1-lamport self-transfers on {clusterLabel(CLUSTER)}: legacy, V0 without a lookup table, and V0 with
+          Raydium's Devnet lookup table. Signing only: they are never broadcast. You will see up to three approval prompts and no fee is charged.
         </p>
         <button type="button" className="secondary-button compact" disabled={selfTestBusy || busy} onClick={handleWalletSelfTest}>
           {selfTestBusy ? "Waiting for your wallet…" : "Run wallet signing test"}

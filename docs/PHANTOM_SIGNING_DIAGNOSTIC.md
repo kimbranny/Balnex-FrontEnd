@@ -79,3 +79,14 @@ Only a result from the table above. In particular, do **not** fall back to a leg
 exceed the size limit, and would hide the real cause. If the "V0 + table failed" row is confirmed, the next step is a
 deliberate, tested change (for example resolving the table from the RPC BALNEX uses, or building without a table when
 Phantom can't use it), reviewed on its own.
+
+## Hardening (Batch 16)
+- Only `signTransaction` is used. The test gets a connection restricted to four read-only calls (`getLatestBlockhash`, `isBlockhashValid`,
+  `getAddressLookupTable`, `getGenesisHash`); send, simulate, airdrop and confirm calls throw "Blocked" and are never reached.
+- Each message is checked before the wallet is asked: one System transfer of exactly 1 lamport from the wallet to itself, wallet is sole signer
+  and fee payer, no extra accounts. The lookup-table test adds exactly one read-only table account. Anything else is `refused`, wallet not asked.
+- Each test gets its own fresh blockhash, confirmed valid by the network.
+- Each result records `code`, `message`, `errorName`, `raw` (the wallet's own error object, cut to 700 chars), `blockhash`, `lastValidBlockHeight`,
+  plus `environment` and `generatedAt` for the whole run. A failure in one test does not stop the others.
+- Evidence so far: Phantom 26.44.0 (56937), Android, the real Create Pool V0+lookup-table message fails at signTransaction with -32603. The
+  three-way result above is still **pending a real-device run**; mocked tests only prove BALNEX cannot submit.

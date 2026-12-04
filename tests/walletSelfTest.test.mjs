@@ -3,17 +3,67 @@
 import { loadSrc, makeRunner } from "./load.mjs";
 import fs from "node:fs";
 const tokenSrc = fs.readFileSync("src/lib/tokenCreation.js", "utf8").replace(/^import .*$/gm, "");
+const b58 = (s) => ({ toBase58: () => s });
 const prelude = tokenSrc.replace("${CLUSTER}", "devnet") + `
-const assertExpectedNetwork = async (c) => { if (c.wrongNet) throw new Error("wrong cluster. Nothing was sent."); };
-const SystemProgram = { transfer: (a) => ({ ...a, keys: [] }) };
-const TransactionMessage = class { constructor(o) { this.o = o; } compileToV0Message(alts) { return { kind: alts ? "v0-alt" : "v0", keys: [this.o.payerKey], addressTableLookups: alts && alts[0] ? [{}] : undefined, extraKeys: this.o.instructions[0].keys.length }; } compileToLegacyMessage() { return { kind: "legacy", keys: [this.o.payerKey] }; } };
-const VersionedTransaction = class { constructor(m) { this.message = { ...m, staticAccountKeys: m.keys }; this.signatures = [new Uint8Array(64)]; } };`;
+const assertExpectedNetwork = async (c) => { await c.getGenesisHash(); if (c.wrongNet) throw new Error("wrong cluster. Nothing was sent."); };
+export const SystemProgram = {
+  programId: { toBase58: () => "11111111111111111111111111111111" },
+  transfer: ({ fromPubkey, toPubkey, lamports }) => {
+    const data = new Uint8Array(12); data[0] = 2; new DataView(data.buffer).setBigUint64(4, BigInt(globalThis.__lamports ?? lamports), true);
+    return { programId: SystemProgram.programId, keys: [{ pubkey: fromPubkey, isSigner: true, isWritable: true }, { pubkey: globalThis.__dest ?? toPubkey, isSigner: false, isWritable: true }], data };
+  },
+};
+// Same shape as @solana/web3.js compiled messages: staticAccountKeys, compiledInstructions, header, addressTableLookups.
+export class TransactionMessage {
+  constructor(o) { this.o = o; }
+  compile(alts) {
+    const staticKeys = [this.o.payerKey], compiled = [], lookupsRO = [];
+    for (const ix of this.o.instructions) {
+      const idx = [];
+      for (const k of ix.keys) {
+        const s = k.pubkey.toBase58();
+        const at = staticKeys.findIndex((x) => x.toBase58() === s);
+        if (at >= 0) { idx.push(at); continue; }
+        const addrs = alts ? alts[0].state.addresses.map((a) => a.toBase58()) : [];
+        if (alts && !k.isSigner && !k.isWritable && addrs.includes(s)) { lookupsRO.push(addrs.indexOf(s)); idx.push(-lookupsRO.length); continue; }
+        staticKeys.push(k.pubkey); idx.push(staticKeys.length - 1);
+      }
+      compiled.push({ ix, idx });
+    }
+    const programs = [];
+    for (const { ix } of compiled) if (!staticKeys.some((x) => x.toBase58() === ix.programId.toBase58())) staticKeys.push(ix.programId);
+    const n = staticKeys.length;
+    return {
+      version: alts ? 0 : "legacy",
+      header: { numRequiredSignatures: 1 },
+      staticAccountKeys: staticKeys,
+      compiledInstructions: compiled.map(({ ix, idx }) => ({ programIdIndex: staticKeys.findIndex((x) => x.toBase58() === ix.programId.toBase58()), accountKeyIndexes: idx.map((i) => (i >= 0 ? i : n - 1 - i)), data: ix.data })),
+      addressTableLookups: lookupsRO.length ? [{ accountKey: alts[0].key, writableIndexes: [], readonlyIndexes: lookupsRO }] : [],
+    };
+  }
+  compileToLegacyMessage() { return { ...this.compile(), version: "legacy" }; }
+  compileToV0Message(alts) { return { ...this.compile(alts || null), version: 0 }; }
+}
+export class VersionedTransaction { constructor(m) { this.message = m; this.version = m.version; this.signatures = [new Uint8Array(64)]; } }`;
 const W = await loadSrc("lib/walletSelfTest.js", prelude);
 const t = makeRunner();
-const pk = { toBase58: () => "WALLET" };
-const TABLE = { toBase58: () => "ALT" };
-const conn = (o = {}) => ({ getAddressLookupTable: async () => ({ value: o.noTable ? null : { state: { addresses: [{ toBase58: () => "ADDR0" }] } } }), wrongNet: o.wrongNet, sent: 0, getLatestBlockhash: async () => { if (o.rpcDown) throw new Error("rpc down"); return { blockhash: "BH" }; }, sendRawTransaction() { this.sent++; }, sendTransaction() { this.sent++; } });
-const signer = (behave) => { const calls = []; const fn = async (tx) => { calls.push(tx.message.kind); return behave(tx, calls.length); }; fn.calls = calls; return fn; };
+const pk = b58("WALLET");
+const TABLE = b58("ALT");
+const ADDR0 = b58("ADDR0");
+const SENDERS = ["sendRawTransaction", "sendTransaction", "sendEncodedTransaction", "simulateTransaction", "sendAndConfirmTransaction", "requestAirdrop", "confirmTransaction", "getBalance"];
+const conn = (o = {}) => {
+  const c = {
+    rpcLog: [], sent: 0, wrongNet: o.wrongNet, staleTimes: o.staleTimes || 0,
+    getGenesisHash: async () => "GENESIS",
+    getAddressLookupTable: async () => ({ value: o.noTable ? null : { key: TABLE, state: { addresses: [ADDR0] } } }),
+    getLatestBlockhash: async () => { c.rpcLog.push("getLatestBlockhash"); if (o.rpcDown) throw new Error("rpc down"); return { blockhash: "BH" + c.rpcLog.filter((x) => x === "getLatestBlockhash").length, lastValidBlockHeight: 123 }; },
+    isBlockhashValid: async () => { c.rpcLog.push("isBlockhashValid"); if (c.staleTimes > 0) { c.staleTimes--; return { value: false }; } return { value: true }; },
+  };
+  for (const m of SENDERS) c[m] = () => { c.sent++; c.rpcLog.push("SENT:" + m); };
+  return c;
+};
+const kindOf = (tx) => (tx.version === "legacy" ? "legacy" : tx.message.addressTableLookups.length ? "v0-alt" : "v0");
+const signer = (behave) => { const calls = [], txs = []; const fn = async (tx) => { calls.push(kindOf(tx)); txs.push(tx); return behave(tx, calls.length); }; fn.calls = calls; fn.txs = txs; return fn; };
 const good = (tx) => { tx.signatures[0] = new Uint8Array(64).fill(5); return tx; };
 
 { const c = conn(), s = signer(good); const r = await W.runWalletSelfTest({ connection: c, publicKey: pk, signTransaction: s, cluster: "devnet" });
@@ -41,7 +91,6 @@ const good = (tx) => { tx.signatures[0] = new Uint8Array(64).fill(5); return tx;
 { const r1 = await W.runWalletSelfTest({ connection: conn(), publicKey: null, signTransaction: signer(good) });
   const r2 = await W.runWalletSelfTest({ connection: conn(), publicKey: pk, signTransaction: undefined });
   t.ok("disconnected / no signTransaction: does not run and says so", !r1.ok && /connected/.test(r1.reason) && !r2.ok && /signing/.test(r2.reason)); }
-t.ok("source never references any send API", !/sendRawTransaction|sendTransaction|sendAndConfirm/.test(fs.readFileSync("src/lib/walletSelfTest.js", "utf8").replace(/\/\/.*$/gm, "").replace(/sendTransaction\/sendRawTransaction/g, "")));
 { const s = signer(good); const c = conn();
   const r = await W.runWalletSelfTest({ connection: c, publicKey: pk, signTransaction: s, lookupTable: TABLE });
   t.ok("with a lookup table: third test signs a V0 message that really uses it", s.calls.join() === "legacy,v0,v0-alt" && r.tests[2].result === "signed" && r.tests[2].lookupTable === "ALT" && /lookup table all signed/.test(r.summary));
@@ -54,4 +103,87 @@ t.ok("source never references any send API", !/sendRawTransaction|sendTransactio
 { const s = signer((tx, n) => { if (n === 1) throw Object.assign(new Error("User rejected the request."), { code: 4001 }); return good(tx); });
   const r = await W.runWalletSelfTest({ connection: conn(), publicKey: pk, signTransaction: s, lookupTable: TABLE });
   t.ok("cancel on the first prompt: no further prompts, including the table test", r.tests.length === 1 && s.calls.length === 1); }
-process.exit(t.done("walletSelfTest (fake wallet)") ? 1 : 0);
+
+// ---------- Batch 16: the diagnostic cannot submit, and only ever asks the wallet to sign a harmless message ----------
+const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+const selfSrc = strip(fs.readFileSync("src/lib/walletSelfTest.js", "utf8"));
+t.ok("source has no send/simulate/airdrop/confirm API call anywhere", !/\.(sendRawTransaction|sendTransaction|sendEncodedTransaction|signAndSendTransaction|sendAndConfirm\w*|simulateTransaction|requestAirdrop|confirmTransaction)\b/.test(selfSrc) && !/signAndSend/.test(selfSrc));
+t.ok("source never imports the real send/sign pipeline (txRunner / signSendConfirm)", !/txRunner|signSendConfirm/.test(selfSrc));
+t.ok("the RPC allow-list is exactly four read-only lookups", W.ALLOWED_RPC_METHODS.join() === "getLatestBlockhash,isBlockhashValid,getAddressLookupTable,getGenesisHash" && !W.ALLOWED_RPC_METHODS.some((m) => /send|simulate|airdrop|confirm|balance/i.test(m)));
+{ const liq = strip(fs.readFileSync("src/pages/Liquidity.jsx", "utf8"));
+  const calls = [...liq.matchAll(/runWalletSelfTest\(\{([^}]*)\}\)/g)];
+  t.ok("the only call site hands over connection, publicKey, signTransaction, cluster and lookupTable: no send function", calls.length === 1 && calls[0][1].split(",").map((x) => x.trim()).filter(Boolean).join("|") === "connection|publicKey|signTransaction|cluster: CLUSTER|lookupTable");
+  const users = fs.readdirSync("src", { recursive: true }).filter((f) => /\.(jsx?)$/.test(f) && /runWalletSelfTest/.test(fs.readFileSync(`src/${f}`, "utf8"))).map((f) => f.replace(/\\/g, "/")).sort();
+  t.ok("runWalletSelfTest is used only by the Liquidity page (and defined in its own file)", users.join() === "lib/walletSelfTest.js,pages/Liquidity.jsx", users.join()); }
+
+// restrictConnection: only the four reads pass; every send/simulate/other method throws and never reaches the real object
+{ const c = conn(); const r = W.restrictConnection(c);
+  const blocked = [];
+  for (const m of SENDERS) { try { r[m]({}); blocked.push(false); } catch (e) { blocked.push(/Blocked/.test(e.message)); } }
+  t.ok("send/simulate/airdrop/confirm/balance calls through the restricted connection throw 'Blocked'", blocked.every(Boolean) && c.sent === 0, JSON.stringify(blocked));
+  t.ok("allowed reads still work and keep their connection context", (await r.getGenesisHash()) === "GENESIS" && (await r.getLatestBlockhash("confirmed")).blockhash.startsWith("BH") && (await r.isBlockhashValid("x")).value === true); }
+
+// Whole run with a connection full of send spies: nothing is ever called, and the RPC calls used are all allow-listed
+{ const c = conn(), s = signer(good);
+  const r = await W.runWalletSelfTest({ connection: c, publicKey: pk, signTransaction: s, cluster: "devnet", lookupTable: TABLE });
+  t.ok("full 3-test run: zero send/simulate calls on the connection", r.ok && c.sent === 0 && !c.rpcLog.some((x) => x.startsWith("SENT:")), c.rpcLog.join());
+  t.ok("full 3-test run: every RPC call was an allow-listed read", c.rpcLog.every((x) => W.ALLOWED_RPC_METHODS.includes(x)), c.rpcLog.join());
+  t.ok("the wallet was asked with signTransaction only, in order legacy, v0, v0-alt", s.calls.join() === "legacy,v0,v0-alt" && r.tests.every((x) => x.method === "signTransaction"));
+  t.ok("each test used its own fresh, network-confirmed blockhash and the wallet as fee payer", new Set(r.tests.map((x) => x.blockhash)).size === 3 && r.tests.every((x) => x.blockhashValid === true && x.lastValidBlockHeight === 123) && s.txs.every((tx) => tx.message.staticAccountKeys[0].toBase58() === "WALLET"));
+  t.ok("every message handed to the wallet is the harmless one (checked field says so)", r.tests.every((x) => /^1 System transfer of 1 lamport, wallet to itself/.test(x.checked)));
+  t.ok("the signed transactions are discarded: nothing signed is kept in the result", !/signatures|serialize|"signed":/.test(JSON.stringify(r).replace(/"result":"signed"/g, "")) && !JSON.stringify(r).includes("5,5,5"));
+  t.ok("the report records environment and a timestamp for the phone run", "environment" in r && /^\d{4}-\d\d-\d\dT/.test(r.generatedAt)); }
+
+// Stale blockhash handling
+{ const c = conn({ staleTimes: 1 }), s = signer(good);
+  const r = await W.runWalletSelfTest({ connection: c, publicKey: pk, signTransaction: s });
+  t.ok("a blockhash the network calls invalid is replaced before the wallet is asked", r.tests[0].result === "signed" && r.tests[0].blockhash === "BH2" && r.tests[0].blockhashValid === true); }
+{ const c = conn({ staleTimes: 99 }), s = signer(good);
+  const r = await W.runWalletSelfTest({ connection: c, publicKey: pk, signTransaction: s });
+  t.ok("if no valid blockhash can be had, the wallet is not asked", r.tests.every((x) => x.result === "failed" && /invalid twice/.test(x.message)) && s.calls.length === 0 && c.sent === 0); }
+
+// Independent results, exact error capture
+{ const err = Object.assign(new Error("Unexpected error"), { name: "WalletSignTransactionError", code: -32603, error: { code: -32603, message: "Unexpected error", data: { origin: "phantom" } } });
+  const s = signer((tx, n) => { if (n === 1) throw err; return good(tx); });
+  const r = await W.runWalletSelfTest({ connection: conn(), publicKey: pk, signTransaction: s, lookupTable: TABLE });
+  t.ok("a failing legacy test does not stop v0 and v0-alt: all three are asked and recorded independently", s.calls.join() === "legacy,v0,v0-alt" && r.tests.map((x) => x.result).join() === "failed,signed,signed");
+  const f = r.tests[0];
+  t.ok("exact wallet error captured: code, message, name and the raw nested error", f.code === -32603 && f.message === "Unexpected error" && f.errorName === "WalletSignTransactionError" && /"code":-32603/.test(f.raw) && /"origin":"phantom"/.test(f.raw)); }
+{ const huge = Object.assign(new Error("x"), { code: -32603, error: { blob: "y".repeat(5000) } });
+  const r = await W.runWalletSelfTest({ connection: conn(), publicKey: pk, signTransaction: signer(() => { throw huge; }) });
+  t.ok("a huge wallet error is cut down so the report stays readable", r.tests[0].raw.length <= 705); }
+{ const circ = Object.assign(new Error("loop"), { code: -32603 }); circ.error = circ;
+  const r = await W.runWalletSelfTest({ connection: conn(), publicKey: pk, signTransaction: signer(() => { throw circ; }) });
+  t.ok("a circular wallet error object doesn't crash the report", r.ok && r.tests[0].code === -32603); }
+
+// Safety guard: if the message is ever anything but the harmless transfer, the wallet is NOT asked
+{ globalThis.__lamports = 5000;
+  const s = signer(good); const c = conn();
+  const r = await W.runWalletSelfTest({ connection: c, publicKey: pk, signTransaction: s, lookupTable: TABLE });
+  t.ok("a transfer of more than 1 lamport is refused before the wallet is asked", s.calls.length === 0 && r.tests.every((x) => x.result === "refused" && /exactly 1 lamport/.test(x.message)) && /safety check/i.test(r.summary) && c.sent === 0);
+  delete globalThis.__lamports; }
+{ globalThis.__dest = b58("SOMEONE_ELSE");
+  const s = signer(good);
+  const r = await W.runWalletSelfTest({ connection: conn(), publicKey: pk, signTransaction: s });
+  t.ok("a transfer to anyone other than the wallet itself is refused before the wallet is asked", s.calls.length === 0 && r.tests.every((x) => x.result === "refused"));
+  delete globalThis.__dest; }
+{ const mk = (format, lamports = 1) => { const ix = W.SystemProgram.transfer({ fromPubkey: pk, toPubkey: pk, lamports }); const m = new W.TransactionMessage({ payerKey: pk, recentBlockhash: "BH", instructions: [ix] }); return new W.VersionedTransaction(format === "legacy" ? m.compileToLegacyMessage() : m.compileToV0Message()); };
+  const refuses = (tx, format = "v0") => { try { W.assertHarmless(tx, pk, format, TABLE); return false; } catch (e) { return e.blocked === true; } };
+  t.ok("assertHarmless accepts the legacy and v0 test messages", !refuses(mk("legacy"), "legacy") && !refuses(mk("v0"), "v0"));
+  t.ok("assertHarmless refuses: wrong version for the test", refuses(mk("v0"), "legacy") && refuses(mk("legacy"), "v0"));
+  const withIx = (extra) => { const tx = mk("v0"); tx.message.compiledInstructions.push(extra); return tx; };
+  t.ok("assertHarmless refuses a second instruction", refuses(withIx({ programIdIndex: 1, accountKeyIndexes: [0, 0], data: Uint8Array.from([2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]) })));
+  const other = mk("v0"); other.message.staticAccountKeys[1] = b58("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+  t.ok("assertHarmless refuses a non-System program (e.g. SPL Token or Raydium)", refuses(other));
+  const two = mk("v0"); two.message.header.numRequiredSignatures = 2;
+  t.ok("assertHarmless refuses when another signer is required", refuses(two));
+  const payer = mk("v0"); payer.message.staticAccountKeys[0] = b58("SOMEONE_ELSE");
+  t.ok("assertHarmless refuses a fee payer that isn't the wallet", refuses(payer));
+  const extraKey = mk("v0"); extraKey.message.staticAccountKeys.push(b58("EXTRA"));
+  t.ok("assertHarmless refuses any extra account in the message", refuses(extraKey));
+  const alt = mk("v0"); alt.message.addressTableLookups = [{ accountKey: TABLE, writableIndexes: [], readonlyIndexes: [0] }];
+  t.ok("assertHarmless refuses a lookup table in the plain tests", refuses(alt, "v0"));
+  const altTx = (w, ro, key = TABLE) => { const ix = W.SystemProgram.transfer({ fromPubkey: pk, toPubkey: pk, lamports: 1 }); ix.keys.push({ pubkey: ADDR0, isSigner: false, isWritable: false }); const m = new W.TransactionMessage({ payerKey: pk, recentBlockhash: "BH", instructions: [ix] }); const tx = new W.VersionedTransaction(m.compileToV0Message([{ key: TABLE, state: { addresses: [ADDR0] } }])); tx.message.addressTableLookups = [{ accountKey: key, writableIndexes: w, readonlyIndexes: ro }]; return tx; };
+  t.ok("assertHarmless accepts the lookup-table test message (1 read-only account from the table)", !refuses(altTx([], [0]), "v0-alt"));
+  t.ok("assertHarmless refuses a writable table account, a wrong table, or a missing extra account in the lookup-table test", refuses(altTx([0], []), "v0-alt") && refuses(altTx([], [0], b58("OTHER_TABLE")), "v0-alt") && refuses(mk("v0"), "v0-alt")); }
+process.exit(t.done("walletSelfTest (fake wallet, fake connection)") ? 1 : 0);
