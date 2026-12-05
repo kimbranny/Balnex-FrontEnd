@@ -1,0 +1,12 @@
+import fs from "node:fs";
+import { loadSrc, makeRunner } from "./load.mjs";
+const t = makeRunner();
+const M = await loadSrc("lib/poolBuildMode.js");
+t.ok("Devnet builds Create Pool as legacy by default", M.poolBuildsLegacyByDefault("devnet") === true);
+t.ok("Mainnet (and anything else) keeps the V0 + lookup table build: unchanged", M.poolBuildsLegacyByDefault("mainnet-beta") === false && M.poolBuildsLegacyByDefault("mainnet") === false && M.poolBuildsLegacyByDefault(undefined) === false);
+const liq = fs.readFileSync("src/pages/Liquidity.jsx", "utf8");
+t.ok("Create Pool's first build, refresh and retry all use that default", /async function buildCreatePlan\(legacy = poolBuildsLegacyByDefault\(CLUSTER\)\)/.test(liq) && /handleRetryBuild\(\{ legacy = poolBuildsLegacyByDefault\(CLUSTER\)/.test(liq) && /const next = await buildCreatePlan\(\);/.test(liq) && /buildCreatePlan\(plan\.legacy\)/.test(liq));
+const rl = fs.readFileSync("src/lib/raydium.js", "utf8");
+t.ok("the SDK call still picks LEGACY or V0 purely from the flag (instructions are not touched)", /txVersion: legacy \? sdk\.TxVersion\.LEGACY : sdk\.TxVersion\.V0/.test(rl) && /if \(legacy\) \{\s*await completeLegacyTransaction/.test(rl));
+t.ok("the wallet-signing diagnostic is untouched by this change (still has no pool construction)", !/prepareCreatePool|createPool/.test(fs.readFileSync("src/lib/walletSelfTest.js", "utf8")));
+process.exit(t.done("poolBuildMode") ? 1 : 0);

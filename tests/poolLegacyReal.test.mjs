@@ -65,57 +65,52 @@ const v0Bytes = v0Tx.serialize().length;
 t.ok("reconstruction: the V0 message is 759 bytes, exactly what the real failure report measured", v0Bytes === 759, String(v0Bytes));
 t.ok("reconstruction: 13 static keys + 6 from the lookup table; lookups writable [34], readonly {16,25,27,29,32}", v0Message.staticAccountKeys.length === 13 && v0Message.addressTableLookups.length === 1 && v0Message.addressTableLookups[0].writableIndexes.join() === "34" && [...v0Message.addressTableLookups[0].readonlyIndexes].sort((a, b) => a - b).join() === "16,25,27,29,32");
 
-// --- three ways to get a legacy message ---
-// (a) what BALNEX's rebuildWithoutLookupTables does: decompile the V0 message, recompile as legacy
-const decompiled = TransactionMessage.decompile(v0Message, { addressLookupTableAccounts: [table] });
-const legacyA = decompiled.compileToLegacyMessage();
-// (b) what the SDK's own legacy build produces: a plain Transaction of the same instructions
+// --- two ways to get a legacy message ---
+// (a) the SDK's own legacy build, which is what Create Pool now uses on Devnet: a plain Transaction of the same instructions
 const sdkLegacy = new Transaction({ feePayer: W, recentBlockhash: BLOCKHASH });
 sdkLegacy.add(...instructions);
-const legacyB = sdkLegacy.compileMessage();
+const legacySdk = sdkLegacy.compileMessage();
+// (b) what BALNEX's rebuildWithoutLookupTables does: decompile the V0 message and recompile it as legacy
+const legacyRebuilt = TransactionMessage.decompile(v0Message, { addressLookupTableAccounts: [table] }).compileToLegacyMessage();
 const hex = (msg) => Buffer.from(msg.serialize()).toString("hex");
-t.ok("the two legacy builds (decompile of V0, and the SDK-style Transaction) are byte-for-byte the same message", hex(legacyA) === hex(legacyB));
 
-// --- instruction semantics: program, data, accounts, order, flags ---
-const keysOf = (msg) => msg.getAccountKeys ? msg.getAccountKeys() : null;
-const resolveLegacy = (msg) => msg.compiledInstructions.map((ix) => ({
-  program: msg.staticAccountKeys[ix.programIdIndex].toBase58(),
-  data: Buffer.from(ix.data).toString("hex"),
-  accounts: ix.accountKeyIndexes.map((i) => msg.staticAccountKeys[i].toBase58()),
-}));
-const expected = instructions.map((ix) => ({ program: ix.programId.toBase58(), data: Buffer.from(ix.data).toString("hex"), accounts: ix.keys.map((k) => k.pubkey.toBase58()) }));
-const gotLegacy = resolveLegacy(legacyA);
-t.ok("legacy: same 4 instructions in the same order", gotLegacy.length === 4 && gotLegacy.every((x, i) => x.program === expected[i].program));
-t.ok("legacy: every instruction has identical data bytes", gotLegacy.every((x, i) => x.data === expected[i].data));
-t.ok("legacy: every instruction has the identical account list, in the identical order (including the 20 CPMM accounts)", gotLegacy.every((x, i) => x.accounts.join() === expected[i].accounts.join()) && gotLegacy[2].accounts.length === 20);
-// V0 resolved the same way
 const v0Keys = v0Message.getAccountKeys({ addressLookupTableAccounts: [table] });
+const v0All = v0Keys.staticAccountKeys.concat(v0Keys.accountKeysFromLookups.writable, v0Keys.accountKeysFromLookups.readonly);
 const gotV0 = v0Message.compiledInstructions.map((ix) => ({ program: v0Keys.get(ix.programIdIndex).toBase58(), data: Buffer.from(ix.data).toString("hex"), accounts: ix.accountKeyIndexes.map((i) => v0Keys.get(i).toBase58()) }));
-t.ok("V0 (resolved through the table) and legacy describe identical instructions", JSON.stringify(gotV0) === JSON.stringify(gotLegacy));
+const expected = instructions.map((ix) => ({ program: ix.programId.toBase58(), data: Buffer.from(ix.data).toString("hex"), accounts: ix.keys.map((k) => k.pubkey.toBase58()) }));
+t.ok("V0 resolved through the table equals the intended instructions (reconstruction sanity)", JSON.stringify(gotV0) === JSON.stringify(expected));
 
-// --- signers and writability: unchanged, per account ---
-const want = new Map();
+const want = new Map(); // the role each account must have, derived straight from the instruction metas
 for (const ix of instructions) for (const k of [{ pubkey: ix.programId, isSigner: false, isWritable: false }, ...ix.keys]) {
   const id = k.pubkey.toBase58(); const prev = want.get(id) || { signer: false, writable: false };
   want.set(id, { signer: prev.signer || k.isSigner, writable: prev.writable || k.isWritable });
 }
-want.get(W.toBase58()).signer = true; want.get(W.toBase58()).writable = true; // fee payer
-const lk = legacyA.staticAccountKeys;
-const flags = lk.map((k, i) => ({ id: k.toBase58(), signer: i < legacyA.header.numRequiredSignatures, writable: legacyA.isAccountWritable(i) }));
-t.ok("legacy: the wallet is the fee payer and the ONLY signer (1 required signature)", legacyA.header.numRequiredSignatures === 1 && lk[0].equals(W));
-t.ok("legacy: 19 distinct accounts, exactly the accounts of the V0 message (13 static + 6 from the table)", lk.length === 19 && new Set(lk.map((k) => k.toBase58())).size === 19 && lk.every((k) => v0Keys.staticAccountKeys.concat(v0Keys.accountKeysFromLookups.writable, v0Keys.accountKeysFromLookups.readonly).some((x) => x.equals(k))));
-t.ok("legacy: every account keeps its signer and writable role exactly as the instructions require", flags.every((f) => { const w = want.get(f.id); return w && w.signer === f.signer && w.writable === f.writable; }), JSON.stringify(flags.filter((f) => { const w = want.get(f.id); return !(w && w.signer === f.signer && w.writable === f.writable); })));
-t.ok("legacy: the six table accounts (fee account writable; WSOL, rent, config, authority, ATA program read-only) are static keys now", [FEE, WSOL, RENT, AMM_CFG, AUTH, ATA].every((k) => lk.some((x) => x.equals(k))) && flags.find((f) => f.id === FEE.toBase58()).writable === true && [WSOL, RENT, AMM_CFG, AUTH, ATA].every((k) => flags.find((f) => f.id === k.toBase58()).writable === false));
-t.ok("legacy: no lookup tables and a blockhash that is carried over", !legacyA.addressTableLookups?.length && legacyA.recentBlockhash === BLOCKHASH);
 
-// --- size ---
-const legacySigned = new VersionedTransaction(legacyA).serialize().length; // includes one (empty) signature slot, like the V0 figure
-t.ok("legacy size fits with margin: under the 1232-byte limit (measured below; the earlier 909 was an estimate)", legacySigned < 1232 && legacySigned > v0Bytes, String(legacySigned));
-console.log(`MEASURED: V0 ${v0Bytes} bytes, legacy ${legacySigned} bytes (limit 1232), legacy accounts ${lk.length}`);
-
-// --- it still round-trips and is what a wallet receives ---
-const roundTrip = VersionedTransaction.deserialize(new VersionedTransaction(legacyA).serialize());
-t.ok("legacy serialization round-trips to the same message", hex(roundTrip.message) === hex(legacyA) && roundTrip.version === "legacy");
-const signedByWallet = (() => { const kp = Keypair.generate(); const tx = new Transaction({ feePayer: kp.publicKey, recentBlockhash: BLOCKHASH }); tx.add(...instructions.slice(0, 0)); return tx; })();
-t.ok("(sanity) an empty legacy Transaction object is constructible with this library", signedByWallet instanceof Transaction);
+function checkLegacy(name, msg) {
+  const lk = msg.staticAccountKeys;
+  const got = msg.compiledInstructions.map((ix) => ({ program: lk[ix.programIdIndex].toBase58(), data: Buffer.from(ix.data).toString("hex"), accounts: ix.accountKeyIndexes.map((i) => lk[i].toBase58()) }));
+  t.ok(`${name}: same 4 instructions in the same order, same programs`, got.length === 4 && got.every((x, i) => x.program === expected[i].program));
+  t.ok(`${name}: identical data bytes in every instruction`, got.every((x, i) => x.data === expected[i].data));
+  t.ok(`${name}: identical account list in identical order in every instruction (20 CPMM accounts)`, got.every((x, i) => x.accounts.join() === expected[i].accounts.join()) && got[2].accounts.length === 20);
+  t.ok(`${name}: resolves to exactly the same instructions as the V0 message`, JSON.stringify(got) === JSON.stringify(gotV0));
+  t.ok(`${name}: wallet is the fee payer and the ONLY signer (1 required signature)`, msg.header.numRequiredSignatures === 1 && lk[0].equals(W));
+  t.ok(`${name}: 19 distinct accounts = exactly the V0 message's 13 static + 6 table accounts`, lk.length === 19 && new Set(lk.map((k) => k.toBase58())).size === 19 && lk.every((k) => v0All.some((x) => x.equals(k))) && v0All.every((k) => lk.some((x) => x.equals(k))));
+  const flags = lk.map((k, i) => ({ id: k.toBase58(), signer: i < msg.header.numRequiredSignatures, writable: msg.isAccountWritable(i) }));
+  const bad = flags.filter((f) => { const w = want.get(f.id); return !(w && w.signer === f.signer && w.writable === f.writable); });
+  t.ok(`${name}: every account keeps the signer and writable role the instructions require`, bad.length === 0, JSON.stringify(bad));
+  t.ok(`${name}: the six former table accounts are plain keys with the right roles (fee account writable, the other five read-only)`, flags.find((f) => f.id === FEE.toBase58()).writable === true && [WSOL, RENT, AMM_CFG, AUTH, ATA].every((k) => flags.find((f) => f.id === k.toBase58()).writable === false));
+  t.ok(`${name}: no lookup tables, blockhash carried over`, !msg.addressTableLookups?.length && msg.recentBlockhash === BLOCKHASH);
+  const size = new VersionedTransaction(msg).serialize().length; // one empty signature slot, like the V0 figure
+  t.ok(`${name}: size fits under the 1232-byte limit (measured)`, size < 1232, String(size));
+  const rt = VersionedTransaction.deserialize(new VersionedTransaction(msg).serialize());
+  t.ok(`${name}: serialization round-trips to the same message`, hex(rt.message) === hex(msg) && rt.version === "legacy");
+  return size;
+}
+const sizeSdk = checkLegacy("SDK-style legacy (what Create Pool builds on Devnet)", legacySdk);
+const sizeRebuilt = checkLegacy("rebuilt-from-V0 legacy (BALNEX's rebuildWithoutLookupTables)", legacyRebuilt);
+t.ok("the two legacy messages may order the keys differently but are the same transaction (same size, same account set)", sizeSdk === sizeRebuilt && legacySdk.staticAccountKeys.length === legacyRebuilt.staticAccountKeys.length);
+// the legacy Transaction object itself (what the wallet receives) serializes unsigned at the same size plus nothing hidden
+const unsigned = sdkLegacy.serialize({ requireAllSignatures: false, verifySignatures: false }).length;
+t.ok("the legacy Transaction object the wallet receives serializes within the limit", unsigned < 1232 && unsigned === sizeSdk, `${unsigned} vs ${sizeSdk}`);
+console.log(`MEASURED: V0 ${v0Bytes} bytes, legacy ${sizeSdk} bytes (limit 1232), legacy accounts ${legacySdk.staticAccountKeys.length}, identical byte order SDK vs rebuilt: ${hex(legacySdk) === hex(legacyRebuilt)}`);
 process.exit(t.done("poolLegacyReal (REAL @solana/web3.js, reconstruction of the real report; no network, not the live SDK)") ? 1 : 0);

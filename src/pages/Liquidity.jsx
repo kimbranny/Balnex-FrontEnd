@@ -4,6 +4,7 @@ import { useConnectSheet } from "../components/WalletSheet";
 import { PublicKey } from "@solana/web3.js";
 import { describeTransaction } from "../lib/txDiagnostics";
 import { runWalletSelfTest } from "../lib/walletSelfTest";
+import { poolBuildsLegacyByDefault } from "../lib/poolBuildMode";
 import { useToast } from "../components/Toast";
 import { CLUSTER, WSOL_MINT } from "../config";
 import Diagnostics from "../components/Diagnostics";
@@ -314,7 +315,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   }
 
   // Step 1: read the mint, build the exact transaction, simulate it and show the full cost.
-  async function buildCreatePlan(legacy = false) {
+  async function buildCreatePlan(legacy = poolBuildsLegacyByDefault(CLUSTER)) {
     // Never build against an RPC endpoint that is on a different cluster than configured.
     await assertExpectedNetwork(connection);
 
@@ -421,7 +422,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
 
   // User-requested retry: rebuilds the pool transaction from fresh chain state and a fresh
   // blockhash and returns to the cost review. Nothing is signed until the user confirms again.
-  async function handleRetryBuild({ legacy = false, method = "sign" } = {}) {
+  async function handleRetryBuild({ legacy = poolBuildsLegacyByDefault(CLUSTER), method = "sign" } = {}) {
     if (busy || poolBusyRef.current) return;
     poolBusyRef.current = true;
     clearFailure();
