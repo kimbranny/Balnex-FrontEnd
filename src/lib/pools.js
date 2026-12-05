@@ -35,6 +35,16 @@ export function mergePoolRecords(list) {
   return [...byKey.values()];
 }
 
+// The stored list exactly as saved (NOT merged), for read-only audits that must see duplicates. Never written back.
+export function loadRawPoolRecords() {
+  try {
+    const list = JSON.parse(localStorage.getItem(KEY) || "[]");
+    return Array.isArray(list) ? list.filter((r) => r && r.poolId && r.owner && r.cluster === CLUSTER) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function loadPoolRecords() {
   try {
     const list = JSON.parse(localStorage.getItem(KEY) || "[]");

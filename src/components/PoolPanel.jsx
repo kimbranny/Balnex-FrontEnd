@@ -3,6 +3,7 @@ import { canForgetRecord, isRecoveryRecord } from "../lib/poolRecovery";
 import { explorerAddress, explorerTx, fromRawUnits, shorten } from "../lib/utils";
 import { useToast } from "./Toast";
 import { PoolActivity, PoolReserves, TokenStats } from "./Analytics";
+import VerifyOnChain from "./VerifyOnChain";
 
 const fmt = (n, max = 6) => Number(n).toLocaleString(undefined, { maximumFractionDigits: max });
 
@@ -49,6 +50,7 @@ export default function PoolPanel({ record, verified, onAdd, onRemove, onForget,
         {record.removalSignature && (
           <CopyRow label="Removal tx" value={record.removalSignature} href={explorerTx(record.removalSignature)} />
         )}
+        <VerifyOnChain record={record} />
       </div>
     );
   }
@@ -68,6 +70,7 @@ export default function PoolPanel({ record, verified, onAdd, onRemove, onForget,
             {record.signature && <CopyRow label="Creation tx" value={record.signature} href={explorerTx(record.signature)} />}
           </>
         )}
+        <VerifyOnChain record={record} />
         <p className="helper">Management is locked for this pool until the chain confirms it.</p>
         {recovering && onRecheck && (
           <button type="button" className="text-button" onClick={onRecheck}>
@@ -148,6 +151,7 @@ export default function PoolPanel({ record, verified, onAdd, onRemove, onForget,
 
       <CopyRow label="Pool address" value={record.poolId} href={explorerAddress(record.poolId)} />
       {record.signature && <CopyRow label="Creation tx" value={record.signature} href={explorerTx(record.signature)} />}
+      <VerifyOnChain record={record} />
 
       {onAdd && (
         <button type="button" className="secondary-button" onClick={onAdd}>
