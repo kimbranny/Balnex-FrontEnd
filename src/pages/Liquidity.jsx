@@ -930,8 +930,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       <details className="diagnostics">
         <summary>Wallet signing test (diagnostic, sends nothing)</summary>
         <p className="muted">
-          Asks your wallet to sign three harmless 1-lamport self-transfers on {clusterLabel(CLUSTER)}: legacy, V0 without a lookup table, and V0 with
-          Raydium's Devnet lookup table. Signing only: they are never broadcast. You will see up to three approval prompts and no fee is charged.
+          Asks your wallet to sign four harmless 1-lamport self-transfers on {clusterLabel(CLUSTER)}: legacy, V0 without a lookup table, V0 with
+          Raydium's Devnet lookup table, and V0 with that table using an ordinary account. Signing only: they are never broadcast. You will see up to four approval prompts and no fee is charged. The report also lists which network BALNEX's own connection is on.
         </p>
         <button type="button" className="secondary-button compact" disabled={selfTestBusy || busy} onClick={handleWalletSelfTest}>
           {selfTestBusy ? "Waiting for your wallet…" : "Run wallet signing test"}

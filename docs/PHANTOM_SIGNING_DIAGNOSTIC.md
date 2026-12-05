@@ -90,3 +90,17 @@ Phantom can't use it), reviewed on its own.
   plus `environment` and `generatedAt` for the whole run. A failure in one test does not stop the others.
 - Evidence so far: Phantom 26.44.0 (56937), Android, the real Create Pool V0+lookup-table message fails at signTransaction with -32603. The
   three-way result above is still **pending a real-device run**; mocked tests only prove BALNEX cannot submit.
+
+## Step 1 (Batch 17): ordinary-account lookup-table test and cluster/RPC probe
+Real-device result that prompted it (Samsung SM-A065F, Android 16, Phantom 26.44.0 (56937), app cluster Devnet): legacy SIGNED, V0 without
+a lookup table SIGNED, V0 with table `EFhMuDw1PKEuckuFRW9PavNfTH4LKP5uKHgyXDmWpFCq` FAILED (-32603). The account taken from the table in that
+test, `DRaya7Kj3aMWQSy19kSjvmuwq9docCHofyP9kanQGaav`, is the Raydium SDK's Devnet AMM v4 **program** ID.
+- New test `v0-alt-ordinary`: identical to `v0-alt` but the read-only table account is the first existing, non-executable account among the
+  table's first 30 entries (chosen by a read-only `getMultipleAccountsInfo`). Skipped honestly if there is none. Same safety guard, sign-only.
+- New `probe` block (read-only, BALNEX's own RPC): configured cluster, RPC origin only (no path/query/key), genesis hash and the cluster it
+  maps to, slot, node version, and the table's existence, active state, address count and the first 10 accounts with their executable flag.
+- The probe cannot see which network **Phantom** is set to; the report says so. That is a manual check (below).
+- Reading the four results (evidence, not proof): both ALT tests fail -> the program account is not the cause; Phantom can't resolve this table
+  (often: it is on another network) or can't sign lookup-table messages at all. Only the program-account test fails -> the program account is
+  what Phantom rejects. Both sign -> -32603 comes from something specific to the pool transaction.
+- Allowed RPC calls are now seven reads: the earlier four plus `getSlot`, `getVersion`, `getMultipleAccountsInfo`. Nothing that sends or simulates.

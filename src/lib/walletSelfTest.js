@@ -19,7 +19,22 @@ import { isUserRejection } from "./tokenCreation";
 
 const SYSTEM_PROGRAM = "11111111111111111111111111111111";
 // Read-only RPC calls the test may make. Nothing that sends or simulates a transaction is on this list.
-export const ALLOWED_RPC_METHODS = ["getLatestBlockhash", "isBlockhashValid", "getAddressLookupTable", "getGenesisHash"];
+export const ALLOWED_RPC_METHODS = [
+  "getLatestBlockhash",
+  "isBlockhashValid",
+  "getAddressLookupTable",
+  "getGenesisHash",
+  "getSlot",
+  "getVersion",
+  "getMultipleAccountsInfo",
+];
+const GENESIS_CLUSTERS = {
+  EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG: "devnet",
+  "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d": "mainnet-beta",
+  "4uhcVJyU9pJkvQyS88uRDiswHXSCkY3zQawwpjk2NsNY": "testnet",
+};
+const ALT_FORMATS = ["v0-alt", "v0-alt-ordinary"];
+const U64_MAX = "18446744073709551615";
 
 const walletErrCode = (err) => err?.error?.code ?? err?.code ?? null;
 const walletErrText = (err) => err?.error?.message || err?.message || String(err);
@@ -92,7 +107,7 @@ export function assertHarmless(tx, publicKey, format, lookupTable) {
   const idx = Array.from(ix.accountKeyIndexes || []);
   if (idx.length < 2 || keys[idx[0]] !== wallet || keys[idx[1]] !== wallet) block("the transfer is not from the connected wallet to itself");
 
-  if (format === "v0-alt") {
+  if (ALT_FORMATS.includes(format)) {
     if (idx.length !== 3 || idx[2] < keys.length) block("the lookup-table test must carry exactly one extra account taken from the table");
     if (lookups.length !== 1 || lookups[0].accountKey?.toBase58?.() !== lookupTable?.toBase58?.()) block("the message does not use exactly the expected lookup table");
     if ((lookups[0].writableIndexes || []).length !== 0 || (lookups[0].readonlyIndexes || []).length !== 1) block("the lookup-table account must be read-only");
@@ -100,7 +115,7 @@ export function assertHarmless(tx, publicKey, format, lookupTable) {
     if (idx.length !== 2) block("unexpected extra accounts");
     if (lookups.length !== 0) block("a lookup table is only allowed in the lookup-table test");
   }
-  return `1 System transfer of 1 lamport, wallet to itself, ${format}${format === "v0-alt" ? ", 1 read-only account from the lookup table" : ""}`;
+  return `1 System transfer of 1 lamport, wallet to itself, ${format}${ALT_FORMATS.includes(format) ? ", 1 read-only account from the lookup table" : ""}`;
 }
 
 function signerSignature(signed, publicKey) {
@@ -124,6 +139,25 @@ async function freshBlockhash(connection) {
   return { blockhash: latest.blockhash, lastValidBlockHeight: latest.lastValidBlockHeight, valid };
 }
 
+// Read-only look at the first accounts of a lookup table: does each exist on this RPC, is it a program (executable)?
+// Used to choose an ordinary (non-program) account for the second lookup-table test. Never throws.
+async function inspectTableAccounts(connection, table, limit = 30) {
+  const addresses = table?.state?.addresses || [];
+  const slice = addresses.slice(0, limit);
+  try {
+    const infos = await connection.getMultipleAccountsInfo(slice, "confirmed");
+    return slice.map((a, i) => ({
+      index: i,
+      address: a.toBase58(),
+      exists: Boolean(infos[i]),
+      executable: infos[i] ? Boolean(infos[i].executable) : null,
+      owner: infos[i]?.owner?.toBase58?.() ?? null,
+    }));
+  } catch (err) {
+    return null;
+  }
+}
+
 async function trySign({ connection, publicKey, signTransaction, format, lookupTable }) {
   const out = { format, result: "failed", code: null, message: "" };
   try {
@@ -137,12 +171,27 @@ async function trySign({ connection, publicKey, signTransaction, format, lookupT
     }
     const instruction = SystemProgram.transfer({ fromPubkey: publicKey, toPubkey: publicKey, lamports: 1 });
     let table = null;
-    if (format === "v0-alt") {
+    if (ALT_FORMATS.includes(format)) {
       // Same harmless transfer, but with one read-only account taken from the lookup table appended to it
       // (the System program ignores extra accounts), so the compiled message really contains a table lookup.
       const res = await connection.getAddressLookupTable(lookupTable);
       table = res?.value || null;
-      const extra = table?.state?.addresses?.[0];
+      let at = 0;
+      if (table && format === "v0-alt-ordinary") {
+        // Same test, but the account taken from the table must be an ordinary existing account, never a program.
+        const found = await inspectTableAccounts(connection, table);
+        const pick = found?.find((a) => a.exists && a.executable === false);
+        if (!pick) {
+          out.result = "skipped";
+          out.lookupTable = lookupTable.toBase58();
+          out.message = found ? "No ordinary (existing, non-program) account was found among the table's first 30 addresses." : "Couldn't read the table's accounts on this connection, so this test could not be built.";
+          return out;
+        }
+        at = pick.index;
+        out.lookupAccountOwner = pick.owner;
+        out.lookupAccountExecutable = false;
+      }
+      const extra = table?.state?.addresses?.[at];
       if (!table || !extra) {
         out.result = "skipped";
         out.message = "The lookup table wasn't found (or is empty) on this connection, so this test could not be built.";
@@ -150,14 +199,14 @@ async function trySign({ connection, publicKey, signTransaction, format, lookupT
       }
       instruction.keys.push({ pubkey: extra, isSigner: false, isWritable: false });
       out.lookupTable = lookupTable.toBase58();
-      out.lookupAccount = extra.toBase58(); // the account that is resolved from the table (index 0)
-      out.lookupAccountIndex = 0;
+      out.lookupAccount = extra.toBase58(); // the account that is resolved from the table
+      out.lookupAccountIndex = at;
     }
     const message = new TransactionMessage({ payerKey: publicKey, recentBlockhash: blockhash, instructions: [instruction] });
     const tx = new VersionedTransaction(
-      format === "legacy" ? message.compileToLegacyMessage() : format === "v0-alt" ? message.compileToV0Message([table]) : message.compileToV0Message()
+      format === "legacy" ? message.compileToLegacyMessage() : ALT_FORMATS.includes(format) ? message.compileToV0Message([table]) : message.compileToV0Message()
     );
-    if (format === "v0-alt" && !(tx.message.addressTableLookups?.length > 0)) {
+    if (ALT_FORMATS.includes(format) && !(tx.message.addressTableLookups?.length > 0)) {
       out.result = "skipped";
       out.message = "The compiled message did not use the lookup table, so this test would not be meaningful.";
       return out;
@@ -203,8 +252,51 @@ function environment() {
   }
 }
 
+// Read-only description of the network side of the test, from BALNEX's own RPC connection. It can NOT see which network
+// Phantom itself has selected (the wallet doesn't expose that to a web page), so that is stated plainly in the result.
+// Every field is best-effort; a failing lookup is recorded and never stops the signing tests.
+export async function probeCluster(connection, { cluster, lookupTable, table } = {}) {
+  const probe = { configuredCluster: cluster ?? null, rpcOrigin: null, genesisHash: null, genesisCluster: null, matchesConfigured: null, slot: null, solanaCore: null, lookupTable: null, errors: [] };
+  const attempt = async (name, fn) => {
+    try {
+      return await fn();
+    } catch (err) {
+      probe.errors.push(`${name}: ${String(err?.message || err).slice(0, 120)}`);
+      return null;
+    }
+  };
+  try {
+    probe.rpcOrigin = new URL(connection.rpcEndpoint).origin; // origin only: no path or query, so no API key can appear
+  } catch {
+    probe.rpcOrigin = null;
+  }
+  probe.genesisHash = await attempt("getGenesisHash", () => connection.getGenesisHash());
+  if (probe.genesisHash) {
+    probe.genesisCluster = GENESIS_CLUSTERS[probe.genesisHash] || "unknown";
+    probe.matchesConfigured = cluster ? probe.genesisCluster === cluster : null;
+  }
+  probe.slot = await attempt("getSlot", () => connection.getSlot("confirmed"));
+  const version = await attempt("getVersion", () => connection.getVersion());
+  probe.solanaCore = version?.["solana-core"] ?? null;
+  if (lookupTable) {
+    const res = await attempt("getAddressLookupTable", () => connection.getAddressLookupTable(lookupTable));
+    const t = res?.value;
+    const accounts = t ? await inspectTableAccounts(connection, t, 10) : null;
+    probe.lookupTable = {
+      address: lookupTable.toBase58(),
+      existsOnThisRpc: res ? Boolean(t) : null,
+      addressCount: t?.state?.addresses?.length ?? null,
+      deactivated: t ? String(t.state.deactivationSlot) !== U64_MAX : null,
+      first10: accounts,
+    };
+  }
+  probe.phantomSide =
+    "Not readable from a web page: Phantom's own selected network must be checked by hand (Settings, Developer Settings). Legacy and plain V0 messages sign on any network, so they do not show it.";
+  return probe;
+}
+
 // Returns { ok:false, reason } when it could not run (nothing was asked of the wallet), otherwise
-// { ok:true, cluster, wallet, tests:[legacy, v0, v0-alt], summary }.
+// { ok:true, cluster, wallet, tests:[legacy, v0, v0-alt, v0-alt-ordinary], probe, summary }.
 export async function runWalletSelfTest({ connection: rawConnection, publicKey, signTransaction, cluster, lookupTable }) {
   if (!publicKey) return { ok: false, reason: "No wallet is connected." };
   if (typeof signTransaction !== "function") return { ok: false, reason: "This wallet doesn't offer transaction signing." };
@@ -215,6 +307,7 @@ export async function runWalletSelfTest({ connection: rawConnection, publicKey, 
     return { ok: false, reason: walletErrText(err) };
   }
   const base = { connection, publicKey, signTransaction };
+  const probe = await probeCluster(connection, { cluster, lookupTable });
   const tests = [];
   const legacy = await trySign({ ...base, format: "legacy" });
   tests.push(legacy);
@@ -223,6 +316,8 @@ export async function runWalletSelfTest({ connection: rawConnection, publicKey, 
   if (legacy.result !== "rejected") tests.push(await trySign({ ...base, format: "v0" }));
   // Third test (only when a lookup table is supplied): a V0 message that really uses it. Skipped after a cancel.
   if (lookupTable && !tests.some((x) => x.result === "rejected")) tests.push(await trySign({ ...base, format: "v0-alt", lookupTable }));
+  // Fourth test: the same, but the table account is an ordinary (non-program) account, as in the pool transaction.
+  if (lookupTable && !tests.some((x) => x.result === "rejected")) tests.push(await trySign({ ...base, format: "v0-alt-ordinary", lookupTable }));
   const by = Object.fromEntries(tests.map((x) => [x.format, x.result]));
   let summary;
   if (tests.some((x) => x.result === "refused")) summary = "A test was refused by the safety check before the wallet was asked (see the test's message). Nothing was requested for that test and nothing was sent.";
@@ -233,5 +328,13 @@ export async function runWalletSelfTest({ connection: rawConnection, publicKey, 
   else if (by.legacy === "signed" && by.v0 === "failed") summary = "Legacy signed but V0 failed: the wallet is failing on the V0 format itself.";
   else if (by.legacy === "failed" && by.v0 === "signed") summary = "V0 signed but legacy failed (unexpected). Report both results.";
   else summary = "Neither format signed: the problem is at the wallet or its network settings, not the Liquidity transactions.";
-  return { ok: true, cluster, wallet: publicKey.toBase58?.(), generatedAt: new Date().toISOString(), environment: environment(), tests, summary };
+  // What the two lookup-table results say together. These are readings of the evidence, not proof of a cause.
+  const alt = by["v0-alt"], ord = by["v0-alt-ordinary"];
+  if (by.legacy === "signed" && by.v0 === "signed" && alt && ord) {
+    if (alt === "failed" && ord === "failed") summary += " Both lookup-table tests failed, including the one with an ordinary account, so the program account is not the cause: Phantom either can't resolve this table (check its selected network) or can't sign lookup-table messages at all.";
+    else if (alt === "failed" && ord === "signed") summary += " The test with an ordinary account signed while the one with a program account failed, so the program account in the table is what Phantom rejects.";
+    else if (alt === "signed" && ord === "failed") summary += " The program-account test signed but the ordinary-account one failed (unexpected). Report both results.";
+  }
+  if (probe.matchesConfigured === false) summary += ` BALNEX's own RPC is on ${probe.genesisCluster}, not ${cluster}.`;
+  return { ok: true, cluster, wallet: publicKey.toBase58?.(), generatedAt: new Date().toISOString(), environment: environment(), probe, tests, summary };
 }

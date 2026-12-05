@@ -49,20 +49,25 @@ const W = await loadSrc("lib/walletSelfTest.js", prelude);
 const t = makeRunner();
 const pk = b58("WALLET");
 const TABLE = b58("ALT");
-const ADDR0 = b58("ADDR0");
+const ADDR0 = b58("ADDR0"); // a PROGRAM account (executable), like the SDK table's first entry
+const ADDR1 = b58("ADDR1"); // an ordinary account
 const SENDERS = ["sendRawTransaction", "sendTransaction", "sendEncodedTransaction", "simulateTransaction", "sendAndConfirmTransaction", "requestAirdrop", "confirmTransaction", "getBalance"];
 const conn = (o = {}) => {
   const c = {
     rpcLog: [], sent: 0, wrongNet: o.wrongNet, staleTimes: o.staleTimes || 0,
-    getGenesisHash: async () => "GENESIS",
-    getAddressLookupTable: async () => ({ value: o.noTable ? null : { key: TABLE, state: { addresses: [ADDR0] } } }),
+    rpcEndpoint: o.endpoint || "https://rpc.example.test/SECRET_KEY_123?api-key=SECRET",
+    getGenesisHash: async () => { c.rpcLog.push("getGenesisHash"); return o.genesis || "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG"; },
+    getSlot: async () => { c.rpcLog.push("getSlot"); return 777; },
+    getVersion: async () => { c.rpcLog.push("getVersion"); return { "solana-core": "2.3.1" }; },
+    getMultipleAccountsInfo: async (keys) => { c.rpcLog.push("getMultipleAccountsInfo"); if (o.noAccounts) throw new Error("rpc"); return keys.map((k) => (k.toBase58() === "ADDR0" ? { executable: true, owner: b58("BPFLoader") } : o.onlyPrograms ? { executable: true, owner: b58("BPFLoader") } : { executable: false, owner: b58("Sysvar1111") })); },
+    getAddressLookupTable: async () => ({ value: o.noTable ? null : { key: TABLE, state: { addresses: [ADDR0, ADDR1], deactivationSlot: BigInt("18446744073709551615") } } }),
     getLatestBlockhash: async () => { c.rpcLog.push("getLatestBlockhash"); if (o.rpcDown) throw new Error("rpc down"); return { blockhash: "BH" + c.rpcLog.filter((x) => x === "getLatestBlockhash").length, lastValidBlockHeight: 123 }; },
     isBlockhashValid: async () => { c.rpcLog.push("isBlockhashValid"); if (c.staleTimes > 0) { c.staleTimes--; return { value: false }; } return { value: true }; },
   };
   for (const m of SENDERS) c[m] = () => { c.sent++; c.rpcLog.push("SENT:" + m); };
   return c;
 };
-const kindOf = (tx) => (tx.version === "legacy" ? "legacy" : tx.message.addressTableLookups.length ? "v0-alt" : "v0");
+const kindOf = (tx) => (tx.version === "legacy" ? "legacy" : tx.message.addressTableLookups.length ? (tx.message.addressTableLookups[0].readonlyIndexes[0] === 0 ? "v0-alt" : "v0-alt-ordinary") : "v0");
 const signer = (behave) => { const calls = [], txs = []; const fn = async (tx) => { calls.push(kindOf(tx)); txs.push(tx); return behave(tx, calls.length); }; fn.calls = calls; fn.txs = txs; return fn; };
 const good = (tx) => { tx.signatures[0] = new Uint8Array(64).fill(5); return tx; };
 
@@ -93,7 +98,7 @@ const good = (tx) => { tx.signatures[0] = new Uint8Array(64).fill(5); return tx;
   t.ok("disconnected / no signTransaction: does not run and says so", !r1.ok && /connected/.test(r1.reason) && !r2.ok && /signing/.test(r2.reason)); }
 { const s = signer(good); const c = conn();
   const r = await W.runWalletSelfTest({ connection: c, publicKey: pk, signTransaction: s, lookupTable: TABLE });
-  t.ok("with a lookup table: third test signs a V0 message that really uses it", s.calls.join() === "legacy,v0,v0-alt" && r.tests[2].result === "signed" && r.tests[2].lookupTable === "ALT" && /lookup table all signed/.test(r.summary));
+  t.ok("with a lookup table: third test signs a V0 message that really uses it", s.calls.join() === "legacy,v0,v0-alt,v0-alt-ordinary" && r.tests[2].result === "signed" && r.tests[2].lookupTable === "ALT" && /lookup table all signed/.test(r.summary));
   t.ok("lookup-table test still never broadcasts", c.sent === 0); }
 { const s = signer((tx, n) => { if (n === 3) throw Object.assign(new Error("Unexpected error"), { code: -32603 }); return good(tx); });
   const r = await W.runWalletSelfTest({ connection: conn(), publicKey: pk, signTransaction: s, lookupTable: TABLE });
@@ -109,7 +114,7 @@ const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\
 const selfSrc = strip(fs.readFileSync("src/lib/walletSelfTest.js", "utf8"));
 t.ok("source has no send/simulate/airdrop/confirm API call anywhere", !/\.(sendRawTransaction|sendTransaction|sendEncodedTransaction|signAndSendTransaction|sendAndConfirm\w*|simulateTransaction|requestAirdrop|confirmTransaction)\b/.test(selfSrc) && !/signAndSend/.test(selfSrc));
 t.ok("source never imports the real send/sign pipeline (txRunner / signSendConfirm)", !/txRunner|signSendConfirm/.test(selfSrc));
-t.ok("the RPC allow-list is exactly four read-only lookups", W.ALLOWED_RPC_METHODS.join() === "getLatestBlockhash,isBlockhashValid,getAddressLookupTable,getGenesisHash" && !W.ALLOWED_RPC_METHODS.some((m) => /send|simulate|airdrop|confirm|balance/i.test(m)));
+t.ok("the RPC allow-list is exactly seven read-only lookups", W.ALLOWED_RPC_METHODS.join() === "getLatestBlockhash,isBlockhashValid,getAddressLookupTable,getGenesisHash,getSlot,getVersion,getMultipleAccountsInfo" && !W.ALLOWED_RPC_METHODS.some((m) => /send|simulate|airdrop|confirm|balance/i.test(m)));
 { const liq = strip(fs.readFileSync("src/pages/Liquidity.jsx", "utf8"));
   const calls = [...liq.matchAll(/runWalletSelfTest\(\{([^}]*)\}\)/g)];
   t.ok("the only call site hands over connection, publicKey, signTransaction, cluster and lookupTable: no send function", calls.length === 1 && calls[0][1].split(",").map((x) => x.trim()).filter(Boolean).join("|") === "connection|publicKey|signTransaction|cluster: CLUSTER|lookupTable");
@@ -121,15 +126,15 @@ t.ok("the RPC allow-list is exactly four read-only lookups", W.ALLOWED_RPC_METHO
   const blocked = [];
   for (const m of SENDERS) { try { r[m]({}); blocked.push(false); } catch (e) { blocked.push(/Blocked/.test(e.message)); } }
   t.ok("send/simulate/airdrop/confirm/balance calls through the restricted connection throw 'Blocked'", blocked.every(Boolean) && c.sent === 0, JSON.stringify(blocked));
-  t.ok("allowed reads still work and keep their connection context", (await r.getGenesisHash()) === "GENESIS" && (await r.getLatestBlockhash("confirmed")).blockhash.startsWith("BH") && (await r.isBlockhashValid("x")).value === true); }
+  t.ok("allowed reads still work and keep their connection context", (await r.getGenesisHash()).startsWith("EtWT") && (await r.getLatestBlockhash("confirmed")).blockhash.startsWith("BH") && (await r.isBlockhashValid("x")).value === true); }
 
 // Whole run with a connection full of send spies: nothing is ever called, and the RPC calls used are all allow-listed
 { const c = conn(), s = signer(good);
   const r = await W.runWalletSelfTest({ connection: c, publicKey: pk, signTransaction: s, cluster: "devnet", lookupTable: TABLE });
   t.ok("full 3-test run: zero send/simulate calls on the connection", r.ok && c.sent === 0 && !c.rpcLog.some((x) => x.startsWith("SENT:")), c.rpcLog.join());
   t.ok("full 3-test run: every RPC call was an allow-listed read", c.rpcLog.every((x) => W.ALLOWED_RPC_METHODS.includes(x)), c.rpcLog.join());
-  t.ok("the wallet was asked with signTransaction only, in order legacy, v0, v0-alt", s.calls.join() === "legacy,v0,v0-alt" && r.tests.every((x) => x.method === "signTransaction"));
-  t.ok("each test used its own fresh, network-confirmed blockhash and the wallet as fee payer", new Set(r.tests.map((x) => x.blockhash)).size === 3 && r.tests.every((x) => x.blockhashValid === true && x.lastValidBlockHeight === 123) && s.txs.every((tx) => tx.message.staticAccountKeys[0].toBase58() === "WALLET"));
+  t.ok("the wallet was asked with signTransaction only, in order legacy, v0, v0-alt, v0-alt-ordinary", s.calls.join() === "legacy,v0,v0-alt,v0-alt-ordinary" && r.tests.every((x) => x.method === "signTransaction"));
+  t.ok("each test used its own fresh, network-confirmed blockhash and the wallet as fee payer", new Set(r.tests.map((x) => x.blockhash)).size === 4 && r.tests.every((x) => x.blockhashValid === true && x.lastValidBlockHeight === 123) && s.txs.every((tx) => tx.message.staticAccountKeys[0].toBase58() === "WALLET"));
   t.ok("every message handed to the wallet is the harmless one (checked field says so)", r.tests.every((x) => /^1 System transfer of 1 lamport, wallet to itself/.test(x.checked)));
   t.ok("the signed transactions are discarded: nothing signed is kept in the result", !/signatures|serialize|"signed":/.test(JSON.stringify(r).replace(/"result":"signed"/g, "")) && !JSON.stringify(r).includes("5,5,5"));
   t.ok("the report records environment and a timestamp for the phone run", "environment" in r && /^\d{4}-\d\d-\d\dT/.test(r.generatedAt)); }
@@ -146,7 +151,7 @@ t.ok("the RPC allow-list is exactly four read-only lookups", W.ALLOWED_RPC_METHO
 { const err = Object.assign(new Error("Unexpected error"), { name: "WalletSignTransactionError", code: -32603, error: { code: -32603, message: "Unexpected error", data: { origin: "phantom" } } });
   const s = signer((tx, n) => { if (n === 1) throw err; return good(tx); });
   const r = await W.runWalletSelfTest({ connection: conn(), publicKey: pk, signTransaction: s, lookupTable: TABLE });
-  t.ok("a failing legacy test does not stop v0 and v0-alt: all three are asked and recorded independently", s.calls.join() === "legacy,v0,v0-alt" && r.tests.map((x) => x.result).join() === "failed,signed,signed");
+  t.ok("a failing legacy test does not stop v0 and v0-alt: all four are asked and recorded independently", s.calls.join() === "legacy,v0,v0-alt,v0-alt-ordinary" && r.tests.map((x) => x.result).join() === "failed,signed,signed,signed");
   const f = r.tests[0];
   t.ok("exact wallet error captured: code, message, name and the raw nested error", f.code === -32603 && f.message === "Unexpected error" && f.errorName === "WalletSignTransactionError" && /"code":-32603/.test(f.raw) && /"origin":"phantom"/.test(f.raw)); }
 { const huge = Object.assign(new Error("x"), { code: -32603, error: { blob: "y".repeat(5000) } });
@@ -186,4 +191,39 @@ t.ok("the RPC allow-list is exactly four read-only lookups", W.ALLOWED_RPC_METHO
   const altTx = (w, ro, key = TABLE) => { const ix = W.SystemProgram.transfer({ fromPubkey: pk, toPubkey: pk, lamports: 1 }); ix.keys.push({ pubkey: ADDR0, isSigner: false, isWritable: false }); const m = new W.TransactionMessage({ payerKey: pk, recentBlockhash: "BH", instructions: [ix] }); const tx = new W.VersionedTransaction(m.compileToV0Message([{ key: TABLE, state: { addresses: [ADDR0] } }])); tx.message.addressTableLookups = [{ accountKey: key, writableIndexes: w, readonlyIndexes: ro }]; return tx; };
   t.ok("assertHarmless accepts the lookup-table test message (1 read-only account from the table)", !refuses(altTx([], [0]), "v0-alt"));
   t.ok("assertHarmless refuses a writable table account, a wrong table, or a missing extra account in the lookup-table test", refuses(altTx([0], []), "v0-alt") && refuses(altTx([], [0], b58("OTHER_TABLE")), "v0-alt") && refuses(mk("v0"), "v0-alt")); }
+
+// ---------- Step 1 additions: ordinary-account ALT test and the cluster/RPC probe ----------
+{ const c = conn(), s = signer(good);
+  const r = await W.runWalletSelfTest({ connection: c, publicKey: pk, signTransaction: s, cluster: "devnet", lookupTable: TABLE });
+  const [, , a, o] = r.tests;
+  t.ok("v0-alt takes table index 0 (a program) and records that; v0-alt-ordinary takes the first NON-program account", a.lookupAccount === "ADDR0" && a.lookupAccountIndex === 0 && o.lookupAccount === "ADDR1" && o.lookupAccountIndex === 1 && o.lookupAccountExecutable === false && o.lookupAccountOwner === "Sysvar1111");
+  t.ok("the compiled ordinary test has one read-only lookup at index 1, the old v0-alt at index 0", o.compiled.lookups[0].readonlyIndexes.join() === "1" && a.compiled.lookups[0].readonlyIndexes.join() === "0");
+  t.ok("legacy, v0, v0-alt and ordinary all still run in the original order with the original names", r.tests.map((x) => x.format).join() === "legacy,v0,v0-alt,v0-alt-ordinary");
+  t.ok("all four are sign-only: signTransaction, no sends, only allow-listed reads", r.tests.every((x) => x.method === "signTransaction") && c.sent === 0 && c.rpcLog.every((x) => W.ALLOWED_RPC_METHODS.includes(x)));
+  const p = r.probe;
+  t.ok("probe reports configured cluster, genesis hash, the cluster it maps to, match, slot and node version", p.configuredCluster === "devnet" && p.genesisCluster === "devnet" && p.matchesConfigured === true && p.slot === 777 && p.solanaCore === "2.3.1" && p.genesisHash.startsWith("EtWT"));
+  t.ok("probe reports the table on this RPC: exists, active, 2 addresses, first accounts with executable flags", p.lookupTable.existsOnThisRpc === true && p.lookupTable.deactivated === false && p.lookupTable.addressCount === 2 && p.lookupTable.first10[0].executable === true && p.lookupTable.first10[1].executable === false);
+  t.ok("probe shows the RPC origin only: no path, query or API key", p.rpcOrigin === "https://rpc.example.test" && !JSON.stringify(r).includes("SECRET"));
+  t.ok("probe says plainly that Phantom's own network can't be read from the page", /Not readable from a web page/.test(p.phantomSide)); }
+{ const r = await W.runWalletSelfTest({ connection: conn({ genesis: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" }), publicKey: pk, signTransaction: signer(good), cluster: "devnet", lookupTable: TABLE });
+  t.ok("probe flags an RPC on a different cluster than configured", r.probe.genesisCluster === "mainnet-beta" && r.probe.matchesConfigured === false); }
+{ const r = await W.runWalletSelfTest({ connection: conn({ noAccounts: true }), publicKey: pk, signTransaction: signer(good), cluster: "devnet", lookupTable: TABLE });
+  t.ok("if the table's accounts can't be read, the probe records it and the ordinary test is skipped honestly (others still run)", r.ok && r.tests[3].result === "skipped" && r.tests.slice(0, 3).every((x) => x.result === "signed")); }
+{ const s = signer(good);
+  const r = await W.runWalletSelfTest({ connection: conn({ onlyPrograms: true }), publicKey: pk, signTransaction: s, cluster: "devnet", lookupTable: TABLE });
+  t.ok("a table with only program accounts: ordinary test skipped, wallet NOT asked for it", r.tests[3].result === "skipped" && s.calls.join() === "legacy,v0,v0-alt" && /No ordinary/.test(r.tests[3].message)); }
+{ const f = (alt, ord) => signer((tx) => { const k = kindOf(tx); if ((k === "v0-alt" && alt === "fail") || (k === "v0-alt-ordinary" && ord === "fail")) throw Object.assign(new Error("Unexpected error"), { code: -32603 }); return good(tx); });
+  const run = (alt, ord) => W.runWalletSelfTest({ connection: conn(), publicKey: pk, signTransaction: f(alt, ord), cluster: "devnet", lookupTable: TABLE });
+  const both = await run("fail", "fail");
+  t.ok("both ALT tests fail -> program account ruled out, table/network/ALT-in-general remain", both.tests.map((x) => x.result).join() === "signed,signed,failed,failed" && /including the one with an ordinary account/.test(both.summary) && both.tests[3].code === -32603);
+  const progOnly = await run("fail", "ok");
+  t.ok("program-account test fails but ordinary signs -> summary points at the program account", /program account in the table is what Phantom rejects/.test(progOnly.summary));
+  const ordOnly = await run("ok", "fail");
+  t.ok("an unexpected pattern is reported as such, not explained away", /unexpected/i.test(ordOnly.summary)); }
+{ // the ordinary test is also guarded by assertHarmless: tampering is refused before the wallet is asked
+  globalThis.__lamports = 9; const s = signer(good);
+  const r = await W.runWalletSelfTest({ connection: conn(), publicKey: pk, signTransaction: s, cluster: "devnet", lookupTable: TABLE });
+  t.ok("tampered 4-test run: the wallet is asked zero times", s.calls.length === 0 && r.tests.length === 4 && r.tests.every((x) => x.result === "refused" || x.result === "skipped"));
+  delete globalThis.__lamports; }
+t.ok("source: the probe and new test call no send/simulate API and the allow-list has no write method", !/connection\.(send|simulate|requestAirdrop|confirm)/.test(selfSrc) && W.ALLOWED_RPC_METHODS.every((m) => /^get|^is/.test(m)));
 process.exit(t.done("walletSelfTest (fake wallet, fake connection)") ? 1 : 0);
