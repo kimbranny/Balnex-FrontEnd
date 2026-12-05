@@ -104,3 +104,12 @@ test, `DRaya7Kj3aMWQSy19kSjvmuwq9docCHofyP9kanQGaav`, is the Raydium SDK's Devne
   (often: it is on another network) or can't sign lookup-table messages at all. Only the program-account test fails -> the program account is
   what Phantom rejects. Both sign -> -32603 comes from something specific to the pool transaction.
 - Allowed RPC calls are now seven reads: the earlier four plus `getSlot`, `getVersion`, `getMultipleAccountsInfo`. Nothing that sends or simulates.
+
+## Real-device result, Step 1 (2026-12-05, Phantom 26.44.0 (56937), Android 16, Samsung SM-A065F)
+- Phantom's own screen: Developer Settings, Testnet Mode ON, Solana Devnet selected (screenshot taken right after the run).
+- BALNEX's RPC (devnet.helius-rpc.com) is Devnet (genesis EtWTRABZ...), table `EFhMuDw1...` exists, active, 41 addresses.
+- legacy SIGNED, V0 SIGNED, V0+table (program account, index 0) FAILED -32603, V0+table (ordinary account USDCoct..., index 10, owner SPL Token) FAILED -32603.
+- Consequences: the program account is not the cause; "Phantom is on the wrong network" is not supported by Phantom's own setting.
+- CONFOUND found in the diagnostic: both table tests give the System transfer a THIRD account. Phantom may reject that shape regardless of the
+  table. The new control test `v0-extra-static` sends the same extra account as a plain static key with no table to separate the two.
+- Also: a Create Pool attempt 3 minutes before the run reached Phantom's approval and ended with code 4001 (user rejected), not -32603.

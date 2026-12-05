@@ -34,6 +34,9 @@ const GENESIS_CLUSTERS = {
   "4uhcVJyU9pJkvQyS88uRDiswHXSCkY3zQawwpjk2NsNY": "testnet",
 };
 const ALT_FORMATS = ["v0-alt", "v0-alt-ordinary"];
+// Control: the SAME 3-account transfer as the lookup-table tests, but the extra account is a plain static key and
+// there is no lookup table. It tells apart "Phantom dislikes the extra account" from "Phantom dislikes the table".
+const STATIC_EXTRA = "v0-extra-static";
 const U64_MAX = "18446744073709551615";
 
 const walletErrCode = (err) => err?.error?.code ?? err?.code ?? null;
@@ -84,7 +87,7 @@ const bytesEqual = (a, b) => a.length === b.length && a.every((v, i) => v === b[
 const TRANSFER_1_LAMPORT = Uint8Array.from([2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
 
 // Throws (with `.blocked = true`) unless the compiled transaction is exactly the harmless test message.
-export function assertHarmless(tx, publicKey, format, lookupTable) {
+export function assertHarmless(tx, publicKey, format, lookupTable, extraAccount) {
   const block = (why) => {
     throw Object.assign(new Error(`Safety check refused to ask the wallet: ${why}`), { blocked: true });
   };
@@ -98,7 +101,11 @@ export function assertHarmless(tx, publicKey, format, lookupTable) {
   if (format === "legacy" ? tx.version !== "legacy" : tx.version !== 0) block(`wrong transaction version for the ${format} test`);
   if (message.header?.numRequiredSignatures !== 1) block("more than one signer is required");
   if (keys[0] !== wallet) block("the connected wallet is not the fee payer");
-  if (keys.length !== 2 || keys[1] !== SYSTEM_PROGRAM) block("the message references accounts other than the wallet and the System program");
+  const extraKey = extraAccount?.toBase58?.();
+  if (format === STATIC_EXTRA) {
+    if (!extraKey || extraKey === wallet) block("the control test needs one extra account that is not the wallet");
+    if (keys.length !== 3 || !keys.includes(SYSTEM_PROGRAM) || !keys.includes(extraKey)) block("the control message must hold exactly the wallet, the System program and the one extra account");
+  } else if (keys.length !== 2 || keys[1] !== SYSTEM_PROGRAM) block("the message references accounts other than the wallet and the System program");
   if (instructions.length !== 1) block(`expected exactly 1 instruction, found ${instructions.length}`);
 
   const ix = instructions[0];
@@ -111,11 +118,14 @@ export function assertHarmless(tx, publicKey, format, lookupTable) {
     if (idx.length !== 3 || idx[2] < keys.length) block("the lookup-table test must carry exactly one extra account taken from the table");
     if (lookups.length !== 1 || lookups[0].accountKey?.toBase58?.() !== lookupTable?.toBase58?.()) block("the message does not use exactly the expected lookup table");
     if ((lookups[0].writableIndexes || []).length !== 0 || (lookups[0].readonlyIndexes || []).length !== 1) block("the lookup-table account must be read-only");
+  } else if (format === STATIC_EXTRA) {
+    if (idx.length !== 3 || keys[idx[2]] !== extraKey) block("the control transfer must carry exactly the one extra account");
+    if (lookups.length !== 0) block("a lookup table is not allowed in the control test");
   } else {
     if (idx.length !== 2) block("unexpected extra accounts");
     if (lookups.length !== 0) block("a lookup table is only allowed in the lookup-table test");
   }
-  return `1 System transfer of 1 lamport, wallet to itself, ${format}${ALT_FORMATS.includes(format) ? ", 1 read-only account from the lookup table" : ""}`;
+  return `1 System transfer of 1 lamport, wallet to itself, ${format}${ALT_FORMATS.includes(format) ? ", 1 read-only account from the lookup table" : format === STATIC_EXTRA ? ", 1 extra read-only account as a static key (no lookup table)" : ""}`;
 }
 
 function signerSignature(signed, publicKey) {
@@ -171,13 +181,14 @@ async function trySign({ connection, publicKey, signTransaction, format, lookupT
     }
     const instruction = SystemProgram.transfer({ fromPubkey: publicKey, toPubkey: publicKey, lamports: 1 });
     let table = null;
-    if (ALT_FORMATS.includes(format)) {
+    let extraStatic = null;
+    if (ALT_FORMATS.includes(format) || format === STATIC_EXTRA) {
       // Same harmless transfer, but with one read-only account taken from the lookup table appended to it
       // (the System program ignores extra accounts), so the compiled message really contains a table lookup.
       const res = await connection.getAddressLookupTable(lookupTable);
       table = res?.value || null;
       let at = 0;
-      if (table && format === "v0-alt-ordinary") {
+      if (table && (format === "v0-alt-ordinary" || format === STATIC_EXTRA)) {
         // Same test, but the account taken from the table must be an ordinary existing account, never a program.
         const found = await inspectTableAccounts(connection, table);
         const pick = found?.find((a) => a.exists && a.executable === false);
@@ -199,8 +210,14 @@ async function trySign({ connection, publicKey, signTransaction, format, lookupT
       }
       instruction.keys.push({ pubkey: extra, isSigner: false, isWritable: false });
       out.lookupTable = lookupTable.toBase58();
-      out.lookupAccount = extra.toBase58(); // the account that is resolved from the table
-      out.lookupAccountIndex = at;
+      if (format === STATIC_EXTRA) {
+        extraStatic = extra; // control: kept as a normal key, the table is NOT used for compiling
+        out.extraAccount = extra.toBase58();
+        out.extraAccountIndexInTable = at;
+      } else {
+        out.lookupAccount = extra.toBase58(); // the account that is resolved from the table
+        out.lookupAccountIndex = at;
+      }
     }
     const message = new TransactionMessage({ payerKey: publicKey, recentBlockhash: blockhash, instructions: [instruction] });
     const tx = new VersionedTransaction(
@@ -217,7 +234,7 @@ async function trySign({ connection, publicKey, signTransaction, format, lookupT
       lookups: (tx.message.addressTableLookups || []).map((l) => ({ table: l.accountKey?.toBase58?.(), writableIndexes: [...l.writableIndexes], readonlyIndexes: [...l.readonlyIndexes] })),
       bytes: (() => { try { return tx.serialize().length; } catch { return null; } })(),
     };
-    out.checked = assertHarmless(tx, publicKey, format, lookupTable); // throws (and the wallet is not asked) if anything differs
+    out.checked = assertHarmless(tx, publicKey, format, lookupTable, extraStatic); // throws (and the wallet is not asked) if anything differs
     out.method = "signTransaction";
     const signed = await signTransaction(tx);
     if (signerSignature(signed, publicKey)) {
@@ -318,6 +335,8 @@ export async function runWalletSelfTest({ connection: rawConnection, publicKey, 
   if (lookupTable && !tests.some((x) => x.result === "rejected")) tests.push(await trySign({ ...base, format: "v0-alt", lookupTable }));
   // Fourth test: the same, but the table account is an ordinary (non-program) account, as in the pool transaction.
   if (lookupTable && !tests.some((x) => x.result === "rejected")) tests.push(await trySign({ ...base, format: "v0-alt-ordinary", lookupTable }));
+  // Fifth test (control): same 3-account transfer, extra account as a static key, no table.
+  if (lookupTable && !tests.some((x) => x.result === "rejected")) tests.push(await trySign({ ...base, format: STATIC_EXTRA, lookupTable }));
   const by = Object.fromEntries(tests.map((x) => [x.format, x.result]));
   let summary;
   if (tests.some((x) => x.result === "refused")) summary = "A test was refused by the safety check before the wallet was asked (see the test's message). Nothing was requested for that test and nothing was sent.";
@@ -335,6 +354,9 @@ export async function runWalletSelfTest({ connection: rawConnection, publicKey, 
     else if (alt === "failed" && ord === "signed") summary += " The test with an ordinary account signed while the one with a program account failed, so the program account in the table is what Phantom rejects.";
     else if (alt === "signed" && ord === "failed") summary += " The program-account test signed but the ordinary-account one failed (unexpected). Report both results.";
   }
+  const ctl = by[STATIC_EXTRA];
+  if (ctl === "failed" && (alt === "failed" || ord === "failed")) summary += " The control (same extra account, NO lookup table) also failed, so Phantom is rejecting this extra-account transfer shape, not the lookup table.";
+  else if (ctl === "signed" && alt === "failed" && ord === "failed") summary += " The control (same extra account, no lookup table) signed, so with this test shape the lookup table itself is what Phantom fails on.";
   if (probe.matchesConfigured === false) summary += ` BALNEX's own RPC is on ${probe.genesisCluster}, not ${cluster}.`;
   return { ok: true, cluster, wallet: publicKey.toBase58?.(), generatedAt: new Date().toISOString(), environment: environment(), probe, tests, summary };
 }
