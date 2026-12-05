@@ -190,10 +190,12 @@ t.ok("unlock works from persisted state after a refresh", (() => { reset(); M.sa
 globalThis.__A = A;
 globalThis.__M = M;
 globalThis.__R = R;
+globalThis.__P = await loadSrc("lib/poolBuildMode.js");
 const rayPrelude = `
 const { computePair, withCap, addSlippageBps, checkPlanAgainstTransaction } = globalThis.__A;
 const { burnForPercent, checkWithdrawAgainstTransaction, computeWithdraw, lpAccountView, removeSlippageBps } = globalThis.__M;
 const StageError = globalThis.__R.StageError;
+const { poolBuildsLegacyByDefault } = globalThis.__P;
 class PublicKey { constructor(v) { if (v === "bad") throw new Error("Invalid public key"); this.v = v; } equals(o) { return o?.v === this.v || o?.id === this.v; } toBase58() { return this.v; } }
 class BN { constructor(v) { this.v = BigInt(v); } toString() { return this.v.toString(); } }
 const getAssociatedTokenAddressSync = (mint, owner) => ({ toBase58: () => "ATA_" + owner.v });
@@ -201,7 +203,7 @@ const getAssociatedTokenAddressSync = (mint, owner) => ({ toBase58: () => "ATA_"
 const RAY = await loadSrc("lib/raydium.js", rayPrelude);
 const CPMM = "CPMMPROGRAM";
 const OWNER = { v: "WALLET" };
-const sdk = { DEVNET_PROGRAM_ID: { CREATE_CPMM_POOL_PROGRAM: { v: CPMM, equals: (o) => o?.v === CPMM, toBase58: () => CPMM } }, CREATE_CPMM_POOL_PROGRAM: { toBase58: () => "MAINNET" }, Percent: class { constructor(n, d) { this.n = n; this.d = d; } }, TxVersion: { V0: 0 } };
+const sdk = { DEVNET_PROGRAM_ID: { CREATE_CPMM_POOL_PROGRAM: { v: CPMM, equals: (o) => o?.v === CPMM, toBase58: () => CPMM } }, CREATE_CPMM_POOL_PROGRAM: { toBase58: () => "MAINNET" }, Percent: class { constructor(n, d) { this.n = n; this.d = d; } }, TxVersion: { V0: 0, LEGACY: 1 } };
 const WSOL = "So11111111111111111111111111111111111111112";
 const poolInfo = (over = {}) => ({
   id: "POOL1",
@@ -222,6 +224,7 @@ const fakeRaydium = (o = {}) => {
       fetchWalletTokenAccounts: async (cfg) => { calls.order.push("refresh"); calls.refreshCfg = cfg; if (o.refreshThrows) throw new Error("accounts rpc down"); },
     },
     connection: {
+      getLatestBlockhash: async () => ({ blockhash: "FRESH", lastValidBlockHeight: 99 }),
       getAccountInfo: async () => ({ owner: { equals: (k) => k.v === CPMM } }),
       getParsedTokenAccountsByOwner: async () => { if (o.lpThrows) throw new Error("lp rpc down"); return { value: lpAccounts.map((a) => ({ pubkey: { toBase58: () => a.address }, account: { data: { parsed: { info: { tokenAmount: { amount: a.amount } } } } } })) }; },
     },
@@ -237,7 +240,10 @@ const fakeRaydium = (o = {}) => {
         const keep = 10000n - BigInt(params.slippage.n);
         const a = ((lp * BigInt(r.baseReserve)) / BigInt(r.lpSupply) * keep) / 10000n;
         const b = ((lp * BigInt(r.quoteReserve)) / BigInt(r.lpSupply) * keep) / 10000n;
-        return { transaction: v0(withdrawData(o.mutateLp ? lp + 1n : lp, a, b)) };
+        const tx = v0(withdrawData(o.mutateLp ? lp + 1n : lp, a, b));
+        // The SDK's legacy build is a plain Transaction (no .message, no blockhash yet); it compiles to the same fields.
+        if (params.txVersion === 1) return { signers: [], transaction: { recentBlockhash: o.noBlockhash ? undefined : "BH", feePayer: { equals: () => true }, compileMessage: () => tx.message } };
+        return { transaction: tx };
       },
     },
   };
@@ -245,12 +251,23 @@ const fakeRaydium = (o = {}) => {
 const prep = (ray, o = {}) => RAY.prepareRemoveLiquidity(ray, { poolId: "POOL1", owner: OWNER, percent: "50", slippagePercent: 1, sdk, ...o });
 const prepFails = async (ray, o) => { try { await prep(ray, o); return null; } catch (e) { return e; } };
 
+{ const ray = fakeRaydium(); const r = await prep(ray, { legacy: false });
+  t.ok("Mainnet-style build (legacy:false) still asks the SDK for V0, unchanged", ray.calls.withdraw[0].txVersion === 0 && !!r.built.transaction.message); }
+{ const ray = fakeRaydium({ noBlockhash: true }); const r = await prep(ray);
+  t.ok("legacy build: the SDK transaction with no blockhash gets the fresh one; instructions are untouched", r.built.transaction.recentBlockhash === "FRESH" && M.checkWithdrawAgainstTransaction(r.built.transaction, CPMM, r.plan).length === 0); }
+{ const ray = fakeRaydium(); const r = await prep(ray);
+  t.ok("legacy transaction is checked against the preview by compiling it (matching LP amount and minimums pass)", M.checkWithdrawAgainstTransaction(r.built.transaction, CPMM, r.plan).length === 0);
+  const wrong = { ...r.plan, burnRaw: r.plan.burnRaw + 1n };
+  t.ok("legacy transaction with a different LP amount is still blocked", M.checkWithdrawAgainstTransaction(r.built.transaction, CPMM, wrong).some((p) => /burns/.test(p)));
+  const e = await prepFails(fakeRaydium({ mutateLp: true }));
+  t.ok("preview mismatch on a legacy build is blocked before signing, exactly as for V0", e?.stage === "prepare" && /doesn't match the preview/.test(e.message)); }
+
 { const ray = fakeRaydium(); const r = await prep(ray);
   t.ok("LP refresh: wallet token accounts are force-refreshed BEFORE the pool is read and the tx is built", ray.calls.order.join() === "refresh,readPool,build" && ray.calls.refreshCfg?.forceUpdate === true && ray.calls.refreshCfg?.commitment === "confirmed");
   t.ok("fresh state: the pool is read from the chain at prepare time", ray.calls.reads === 1 && r.plan.reserveA === POOL.baseReserve);
   t.ok("associated account: the burn is a % of the ASSOCIATED balance", r.lpView.ata === "ATA_WALLET" && r.plan.burnRaw === 500_000_000n && r.plan.lpWithdrawableRaw === 1_000_000_000n);
   t.ok("amounts: exact estimates and slippage minimums from the pool's reserves", r.plan.estARaw === 500_000_000n && r.plan.minARaw === 495_000_000n && r.plan.minBRaw === 24_750_000n);
-  t.ok("SDK receives the real pool objects, the exact LP amount, V0 and slippage", ray.calls.withdraw[0].lpAmount.toString() === "500000000" && ray.calls.withdraw[0].txVersion === 0 && ray.calls.withdraw[0].slippage.n === 100 && ray.calls.withdraw[0].poolKeys.id === "keys");
+  t.ok("SDK receives the real pool objects, the exact LP amount, LEGACY (Devnet default) and slippage", ray.calls.withdraw[0].lpAmount.toString() === "500000000" && ray.calls.withdraw[0].txVersion === 1 && ray.calls.withdraw[0].slippage.n === 100 && ray.calls.withdraw[0].poolKeys.id === "keys");
   t.ok("preview == built transaction (decoded and matched)", M.checkWithdrawAgainstTransaction(r.built.transaction, CPMM, r.plan).length === 0); }
 
 { const ray = fakeRaydium({ lpAccounts: [{ address: "ATA_WALLET", amount: "600" }, { address: "OTHERACC", amount: "400" }] }); const r = await prep(ray, { percent: "100" });

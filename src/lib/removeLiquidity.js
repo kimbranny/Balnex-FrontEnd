@@ -103,7 +103,15 @@ export function decodeWithdrawArgs(message, programId) {
 
 // Problems (empty = the transaction does exactly what the preview says).
 export function checkWithdrawAgainstTransaction(tx, programId, plan) {
-  const message = tx?.message;
+  // V0 transactions carry their message; a legacy Transaction (no lookup tables) compiles to the same fields.
+  let message = tx?.message;
+  if (!message && typeof tx?.compileMessage === "function") {
+    try {
+      message = tx.compileMessage();
+    } catch {
+      message = null;
+    }
+  }
   if (!message || !message.compiledInstructions) {
     return ["The transaction isn't in a format BALNEX can check against the preview, so it won't be sent."];
   }

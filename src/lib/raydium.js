@@ -10,6 +10,7 @@ import { getAssociatedTokenAddressSync, getMint, TOKEN_2022_PROGRAM_ID, TOKEN_PR
 import BN from "bn.js";
 import { CLUSTER, WSOL_MINT } from "../config";
 import { StageError } from "./txRunner";
+import { poolBuildsLegacyByDefault } from "./poolBuildMode";
 import { addSlippageBps, checkPlanAgainstTransaction, computePair, withCap } from "./addLiquidity";
 import { burnForPercent, checkWithdrawAgainstTransaction, computeWithdraw, lpAccountView, removeSlippageBps } from "./removeLiquidity";
 
@@ -373,7 +374,7 @@ export async function readLpAccounts(connection, owner, lpMintAddress) {
 // re-read from the chain, the withdrawable LP taken from the associated LP account. Amounts come from
 // the pool's real reserves (exact BigInt). The built transaction's withdraw instruction is decoded and
 // compared with the plan; any disagreement stops here, before the wallet is involved.
-export async function prepareRemoveLiquidity(raydium, { poolId, owner, percent, slippagePercent, sdk: injectedSdk }) {
+export async function prepareRemoveLiquidity(raydium, { poolId, owner, percent, slippagePercent, sdk: injectedSdk, legacy = poolBuildsLegacyByDefault(CLUSTER) }) {
   const sdk = injectedSdk || (await import("@raydium-io/raydium-sdk-v2"));
 
   await refreshWalletTokenAccounts(raydium);
@@ -419,9 +420,12 @@ export async function prepareRemoveLiquidity(raydium, { poolId, owner, percent, 
       poolKeys,
       lpAmount: new BN(plan.burnRaw.toString()),
       slippage: new sdk.Percent(bps, 10000),
-      txVersion: sdk.TxVersion.V0,
+      txVersion: legacy ? sdk.TxVersion.LEGACY : sdk.TxVersion.V0,
     });
+    // The SDK's legacy build has no blockhash yet; completing it only sets blockhash/fee payer (instructions untouched).
+    if (legacy) await completeLegacyTransaction(raydium.connection, built, owner);
   } catch (err) {
+    if (err instanceof StageError) throw err;
     throw new StageError("prepare", `Raydium couldn't build the remove-liquidity transaction: ${err?.message || err}`, { submitted: false, cause: err });
   }
 

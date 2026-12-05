@@ -19,7 +19,7 @@ import {
   submitAndVerifyRemove,
   updateRemoveAttempt,
 } from "../lib/removeLiquidity";
-import { StageError, inspectTransaction, signSendConfirm, simulateWithCost, toFailure } from "../lib/txRunner";
+import { StageError, inspectTransaction, messageOf, signSendConfirm, simulateWithCost, toFailure } from "../lib/txRunner";
 import { explorerTx, shorten } from "../lib/utils";
 import Diagnostics from "./Diagnostics";
 
@@ -203,7 +203,7 @@ export default function RemoveLiquidity({
       }
       let networkFee = null;
       try {
-        const fee = await connection.getFeeForMessage(tx.message, "confirmed");
+        const fee = await connection.getFeeForMessage(messageOf(tx), "confirmed");
         if (typeof fee?.value === "number") networkFee = fee.value;
       } catch {
         // Shown as unavailable rather than guessed.
