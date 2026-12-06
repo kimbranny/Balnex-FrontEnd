@@ -31,7 +31,7 @@ import {
 import {
   StageError,
   inspectTransaction,
-  messageOf,
+  estimateNetworkFee,
   signSendConfirm,
   simulateWithCost,
   toFailure,
@@ -391,13 +391,9 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       expected: { mint: selected.mint, tokenRaw, solRaw, poolId: prepared.poolId, lpMint: prepared.lpMint },
     });
 
-    let networkFee = 5000;
-    try {
-      const fee = await connection.getFeeForMessage(messageOf(tx), "confirmed");
-      if (typeof fee?.value === "number") networkFee = fee.value;
-    } catch {
-      // keep the default estimate
-    }
+    // The cluster's own estimate (base + any priority fee). If it can't be had, the review fails visibly instead of
+    // showing an invented number, because the balance check below depends on it.
+    const networkFee = await estimateNetworkFee(connection, tx);
 
     const deposit = Number(solRaw);
     const poolFee = prepared.createPoolFeeLamports;

@@ -120,9 +120,25 @@ async function describeTables(connection, message) {
 
 export async function describeTransaction(connection, tx, { expectedProgramId, expected } = {}) {
   const report = { generatedAt: new Date().toISOString() };
+  // Legacy `Transaction` objects have no `.message`; compile one. Versioned transactions carry theirs.
+  let message = null;
   try {
-    const message = tx.message;
-    report.version = tx.version;
+    message = tx.message ?? tx.compileMessage();
+  } catch (err) {
+    report.error = `Couldn't compile the message: ${errText(err)}`;
+  }
+  // The fee estimate is gathered first and on its own: a decoding problem must never hide it.
+  if (message) {
+    try {
+      const fee = await connection.getFeeForMessage(message, "confirmed");
+      report.rpcFeeEstimate = typeof fee?.value === "number" ? { ok: true, lamports: fee.value } : { ok: false, value: fee?.value ?? null };
+    } catch (err) {
+      report.rpcFeeEstimate = { ok: false, error: errText(err) };
+    }
+  }
+  try {
+    if (!message) throw new Error(report.error);
+    report.version = tx.message ? tx.version : "legacy";
     const { tables, accounts } = await describeTables(connection, message);
     report.lookupTables = tables;
     const resolved = message.getAccountKeys({ addressLookupTableAccounts: accounts });
@@ -140,16 +156,10 @@ export async function describeTransaction(connection, tx, { expectedProgramId, e
     }
     report.consistencyProblems = compareWithExpected(report.instructions, expected, wsolRent);
     try {
-      report.serializedBytes = tx.serialize().length;
+      report.serializedBytes = tx.message ? tx.serialize().length : tx.serialize({ requireAllSignatures: false, verifySignatures: false }).length;
     } catch (err) {
       report.serializedBytes = null;
       report.serializeError = errText(err);
-    }
-    try {
-      const fee = await connection.getFeeForMessage(message, "confirmed");
-      report.rpcFeeEstimate = typeof fee?.value === "number" ? { ok: true, lamports: fee.value } : { ok: false, value: fee?.value ?? null };
-    } catch (err) {
-      report.rpcFeeEstimate = { ok: false, error: errText(err) };
     }
   } catch (err) {
     report.error = errText(err);

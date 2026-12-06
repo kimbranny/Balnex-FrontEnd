@@ -122,6 +122,7 @@ export async function completeLegacyTransaction(connection, built, payer, commit
     }
     tx.recentBlockhash = latest.blockhash;
     tx.lastValidBlockHeight = latest.lastValidBlockHeight;
+    tx.blockhashAcquiredAt = Date.now(); // diagnostics only; never serialized
   }
 
   if (!tx.feePayer) {

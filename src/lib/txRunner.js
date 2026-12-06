@@ -376,10 +376,21 @@ async function fetchFailureDetails(connection, signature) {
 // Exactly ONE wallet request is made per call. After any failure (including Phantom's -32603)
 // nothing is retried here; the caller must rebuild from fresh chain state on user request.
 export async function signSendConfirm({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method = "sign", context = {} }) {
+  const message = messageOf(transaction);
+  // Timing facts for failure reports: which endpoint, which blockhash, how old it was, block heights at each step.
+  const timeline = {
+    endpoint: endpointIdentity(connection),
+    walletMethod: method === "signAndSend" ? "signAndSendTransaction" : "signTransaction",
+    transactionFormat: isVersioned(transaction) ? `v${transaction.version}` : "legacy",
+    blockhash: message.recentBlockhash,
+    lastValidBlockHeight: transaction.lastValidBlockHeight ?? null,
+    blockhashAcquiredAt: transaction.blockhashAcquiredAt ? new Date(transaction.blockhashAcquiredAt).toISOString() : null,
+    ageAtSignRequestMs: transaction.blockhashAcquiredAt ? Date.now() - transaction.blockhashAcquiredAt : null,
+  };
   try {
-    return await signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method });
+    return await signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline });
   } catch (err) {
-    if (err instanceof StageError) err.details = { ...context, ...err.details };
+    if (err instanceof StageError) err.details = { ...context, timeline, ...err.details };
     throw err;
   }
 }
@@ -393,6 +404,62 @@ const isUserReject = (err) => {
   const code = err?.error?.code ?? err?.code;
   return code === 4001 || /reject|declin|cancel/i.test(err?.error?.message || err?.message || "");
 };
+
+// Public, credential-free identity of the RPC endpoint (host only; providers that put a key in the path or query are safe).
+export function endpointIdentity(connection) {
+  try {
+    return new URL(connection?.rpcEndpoint).host || null;
+  } catch {
+    return null;
+  }
+}
+
+const heightNow = async (connection) => {
+  try {
+    const h = await connection.getBlockHeight?.("confirmed");
+    return typeof h === "number" ? h : null;
+  } catch {
+    return null;
+  }
+};
+
+// Network fee for a built transaction, from the cluster itself (getFeeForMessage covers the base signature fee AND any
+// priority fee set through Compute Budget instructions). It is never guessed: one retry, then a clear failure, so a cost
+// review can't show an invented number. Rent for new accounts and the liquidity deposit are NOT part of this value.
+export async function estimateNetworkFee(connection, tx) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const message = messageOf(tx);
+      const res = await connection.getFeeForMessage(message, "confirmed");
+      if (typeof res?.value === "number") return res.value;
+      lastErr = new Error("the network returned no fee for this transaction (its blockhash may be unknown to this RPC)");
+    } catch (err) {
+      lastErr = err;
+    }
+    await sleep(700);
+  }
+  throw new StageError("prepare", `Couldn't get the network fee from ${endpointIdentity(connection) || "the RPC"} (${lastErr?.message || lastErr}). Nothing was sent. Try again in a moment.`, {
+    submitted: false,
+    cause: lastErr,
+    feeEstimateFailed: true,
+  });
+}
+
+// Tells apart the three ways "Blockhash not found" can happen, from numbers rather than guesses.
+async function classifyBlockhashFailure(connection, tl) {
+  const valid = await connection.isBlockhashValid(tl.blockhash, { commitment: "confirmed" }).then((r) => r.value).catch(() => null);
+  tl.blockhashValidAfterFailure = valid;
+  if (tl.lastValidBlockHeight != null && tl.heightAtSubmit != null && tl.heightAtSubmit > tl.lastValidBlockHeight) return "expired";
+  if (valid === false) return "expired";
+  if (valid === true) return "rpc_disagrees";
+  return "unknown";
+}
+const BLOCKHASH_TEXT = {
+  expired: "The blockhash expired before the transaction reached the network (too long between building and approving).",
+  rpc_disagrees: "The blockhash is still valid on the network but the node that ran the pre-send check doesn't know it (RPC node lag or a different endpoint).",
+  unknown: "The network doesn't recognise the blockhash and it couldn't be determined whether it expired.",
+};
 const attemptRecord = (method, err) => ({
   method,
   code: err?.error?.code ?? err?.code ?? null,
@@ -400,7 +467,7 @@ const attemptRecord = (method, err) => ({
   message: err?.error?.message || err?.message || null,
 });
 
-async function signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method }) {
+async function signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline: tl = {} }) {
   const useSignAndSend = method === "signAndSend";
   if (useSignAndSend ? typeof sendTransaction !== "function" : typeof signTransaction !== "function") {
     throw new StageError("signing", "Your wallet can't sign transactions this way. Reconnect Phantom and try again.", {
@@ -419,6 +486,7 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
     });
   }
 
+  tl.heightAtSignRequest = await heightNow(connection);
   const attempts = [];
   let signature = null;
   let signed = null;
@@ -442,6 +510,8 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
         { submitted: false, attempts, phantomInternal: isPhantomInternal(err), cause: err, walletCode: err?.error?.code ?? err?.code ?? null }
       );
     }
+    tl.signedAt = new Date().toISOString();
+    tl.msFromSignRequestToSigned = tl.ageAtSignRequestMs;
     onStage?.("submitting");
     try {
       signature = await connection.sendRawTransaction(signed.serialize(), {
@@ -455,12 +525,17 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
       if (!logs && typeof err?.getLogs === "function") {
         logs = await err.getLogs(connection).catch(() => null);
       }
-      throw new StageError("submission", `${err?.message || "The network rejected the transaction."} ${lastLogLine(logs)}`.trim(), {
-        submitted: false,
-        logs,
-        attempts,
-        cause: err,
-      });
+      tl.heightAtSubmit = await heightNow(connection);
+      let blockhashFailure = null;
+      if (/blockhash not found/i.test(`${err?.message || ""} ${(logs || []).join(" ")}`)) {
+        blockhashFailure = await classifyBlockhashFailure(connection, tl);
+        tl.blockhashFailure = blockhashFailure;
+      }
+      throw new StageError(
+        "submission",
+        `${err?.message || "The network rejected the transaction."} ${blockhashFailure ? BLOCKHASH_TEXT[blockhashFailure] : ""} ${lastLogLine(logs)}`.replace(/\s+/g, " ").trim(),
+        { submitted: false, logs, attempts, cause: err, blockhashFailure }
+      );
     }
   } else {
     onStage?.("signing-alt");
