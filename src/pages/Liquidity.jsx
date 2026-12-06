@@ -520,6 +520,9 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
           context: { inspection, transactionFormat, fallbackNotes: notes },
           onStage: (name) => setStage(labels[name] || ""),
           method: signMethod,
+          // Devnet legacy pool transactions get a fresh blockhash right before the wallet opens (slow mobile approvals).
+          refreshBlockhash: active.legacy && CLUSTER === "devnet",
+          reviewedFeeLamports: active.cost.networkFee,
           // Saved the moment the wallet-signed transaction is submitted, BEFORE confirmation and
           // verification, so a timeout or failed lookup can never make a possibly-landed pool
           // unrecoverable. It is marked as an unverified recovery record until the chain confirms it.

@@ -71,6 +71,8 @@ export function describeError(error) {
     transactionFormat: details.transactionFormat ?? null,
     fallbackNotes: details.fallbackNotes ?? null,
     signingAttempts: details.attempts ?? null,
+    timeline: details.timeline ?? null,
+    blockhashFailure: details.blockhashFailure ?? null,
     walletErrorCode: inner?.code ?? null,
     walletErrorMessage: inner?.message ?? null,
     signature: details.signature ?? null,
@@ -375,7 +377,7 @@ async function fetchFailureDetails(connection, signature) {
 //   "signAndSend" Phantom's own sign-and-send (only when the user picks it after a failure)
 // Exactly ONE wallet request is made per call. After any failure (including Phantom's -32603)
 // nothing is retried here; the caller must rebuild from fresh chain state on user request.
-export async function signSendConfirm({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method = "sign", context = {} }) {
+export async function signSendConfirm({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method = "sign", context = {}, refreshBlockhash = false, reviewedFeeLamports = null }) {
   const message = messageOf(transaction);
   // Timing facts for failure reports: which endpoint, which blockhash, how old it was, block heights at each step.
   const timeline = {
@@ -388,7 +390,7 @@ export async function signSendConfirm({ connection, transaction, signTransaction
     ageAtSignRequestMs: transaction.blockhashAcquiredAt ? Date.now() - transaction.blockhashAcquiredAt : null,
   };
   try {
-    return await signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline });
+    return await signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline, refreshBlockhash, reviewedFeeLamports });
   } catch (err) {
     if (err instanceof StageError) err.details = { ...context, timeline, ...err.details };
     throw err;
@@ -460,6 +462,75 @@ const BLOCKHASH_TEXT = {
   rpc_disagrees: "The blockhash is still valid on the network but the node that ran the pre-send check doesn't know it (RPC node lag or a different endpoint).",
   unknown: "The network doesn't recognise the blockhash and it couldn't be determined whether it expired.",
 };
+
+// Everything about a legacy transaction EXCEPT its recent blockhash: fee payer, account list, header and every compiled
+// instruction (program, account indexes, data). Two transactions with the same fingerprint are the same operation.
+export function legacyFingerprint(tx) {
+  const m = tx.compileMessage();
+  return JSON.stringify({
+    payer: tx.feePayer?.toBase58?.() ?? null,
+    header: m.header,
+    keys: m.accountKeys.map((k) => k.toBase58()),
+    ix: m.instructions.map((i) => ({ p: i.programIdIndex, a: [...i.accounts], d: i.data })),
+    signers: tx.signatures.map((x) => x.publicKey.toBase58()),
+  });
+}
+
+// Gives an UNSIGNED legacy transaction a fresh blockhash and lastValidBlockHeight right before the wallet is asked to sign,
+// so slow wallets (Phantom mobile) get the whole blockhash lifetime instead of what is left of it after the review.
+// It proves nothing else changed (same fingerprint) and re-prices the fee on the refreshed message. It never touches a
+// transaction that already carries a signature, and it runs strictly BEFORE signing, never after.
+export async function refreshLegacyBlockhash(connection, tx, { reviewedFeeLamports = null, timeline = {} } = {}) {
+  if (isVersioned(tx)) return { refreshed: false, reason: "versioned" };
+  if (tx.signatures?.some((x) => x.signature)) return { refreshed: false, reason: "already-signed" };
+
+  const before = legacyFingerprint(tx);
+  const previous = { blockhash: tx.recentBlockhash, lastValidBlockHeight: tx.lastValidBlockHeight ?? null, at: tx.blockhashAcquiredAt };
+  let latest;
+  try {
+    latest = await connection.getLatestBlockhash("confirmed");
+  } catch (err) {
+    throw new StageError("prepare", `Couldn't get a fresh blockhash from ${endpointIdentity(connection) || "the RPC"} (${err?.message || err}). Nothing was signed or sent.`, { submitted: false, cause: err });
+  }
+  tx.recentBlockhash = latest.blockhash;
+  tx.lastValidBlockHeight = latest.lastValidBlockHeight;
+  tx.blockhashAcquiredAt = Date.now();
+
+  const restore = () => {
+    tx.recentBlockhash = previous.blockhash;
+    tx.lastValidBlockHeight = previous.lastValidBlockHeight ?? undefined;
+    tx.blockhashAcquiredAt = previous.at;
+  };
+  if (legacyFingerprint(tx) !== before) {
+    restore();
+    throw new StageError("prepare", "Refreshing the blockhash would have changed the transaction, so it was cancelled. Nothing was signed or sent.", { submitted: false });
+  }
+
+  let fee;
+  try {
+    fee = await estimateNetworkFee(connection, tx);
+  } catch (err) {
+    restore();
+    throw err;
+  }
+  if (reviewedFeeLamports != null && fee > reviewedFeeLamports) {
+    restore();
+    throw new StageError("prepare", `The network fee rose from ${reviewedFeeLamports} to ${fee} lamports while refreshing. Review the cost again. Nothing was signed or sent.`, { submitted: false, feeChanged: true });
+  }
+  Object.assign(timeline, {
+    refreshedBeforeSigning: true,
+    previousBlockhash: previous.blockhash,
+    previousLastValidBlockHeight: previous.lastValidBlockHeight,
+    previousBlockhashAgeMs: previous.at ? Date.now() - previous.at : null,
+    blockhash: latest.blockhash,
+    lastValidBlockHeight: latest.lastValidBlockHeight,
+    blockhashAcquiredAt: new Date(tx.blockhashAcquiredAt).toISOString(),
+    ageAtSignRequestMs: 0,
+    feeLamportsAfterRefresh: fee,
+    reviewedFeeLamports,
+  });
+  return { refreshed: true, feeLamports: fee };
+}
 const attemptRecord = (method, err) => ({
   method,
   code: err?.error?.code ?? err?.code ?? null,
@@ -467,12 +538,19 @@ const attemptRecord = (method, err) => ({
   message: err?.error?.message || err?.message || null,
 });
 
-async function signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline: tl = {} }) {
+async function signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline: tl = {}, refreshBlockhash = false, reviewedFeeLamports = null }) {
   const useSignAndSend = method === "signAndSend";
   if (useSignAndSend ? typeof sendTransaction !== "function" : typeof signTransaction !== "function") {
     throw new StageError("signing", "Your wallet can't sign transactions this way. Reconnect Phantom and try again.", {
       submitted: false,
     });
+  }
+
+  // Opt-in (Devnet legacy pool transactions): a fresh blockhash immediately before the wallet opens. Done before the
+  // staleness check and before signing; the signed transaction is never modified.
+  if (refreshBlockhash) {
+    const r = await refreshLegacyBlockhash(connection, transaction, { reviewedFeeLamports, timeline: tl });
+    if (!r.refreshed) tl.refreshedBeforeSigning = false, tl.refreshSkippedBecause = r.reason;
   }
 
   // Never hand a stale transaction to the wallet: if its blockhash is already expired, nothing is
