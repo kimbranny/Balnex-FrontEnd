@@ -3,6 +3,8 @@ import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { useConnectSheet } from "../components/WalletSheet";
 import { PublicKey } from "@solana/web3.js";
 import { describeTransaction } from "../lib/txDiagnostics";
+import { describeWalletRoute } from "../lib/walletRoute";
+import { dependencies as declaredDeps } from "../../package.json";
 import { runWalletSelfTest } from "../lib/walletSelfTest";
 import { poolBuildsLegacyByDefault } from "../lib/poolBuildMode";
 import { useToast } from "../components/Toast";
@@ -54,7 +56,7 @@ function tokenLabel(token) {
 
 export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   const { connection } = useConnection();
-  const { publicKey, connected, signAllTransactions, signTransaction, sendTransaction } = useWallet();
+  const { publicKey, connected, wallet, signAllTransactions, signTransaction, sendTransaction } = useWallet();
   const { open: openConnect } = useConnectSheet();
   const notify = useToast();
 
@@ -517,7 +519,20 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
           transaction,
           signTransaction,
           sendTransaction,
-          context: { inspection, transactionFormat, fallbackNotes: notes },
+          context: {
+            inspection,
+            transactionFormat,
+            fallbackNotes: notes,
+            walletRoute: describeWalletRoute(wallet, {
+              feePayer: inspection?.feePayer ?? null,
+              declared: {
+                "@solana/web3.js": declaredDeps?.["@solana/web3.js"],
+                "@solana/wallet-adapter-base": declaredDeps?.["@solana/wallet-adapter-base"],
+                "@solana/wallet-adapter-react": declaredDeps?.["@solana/wallet-adapter-react"],
+                "@solana/wallet-adapter-phantom": declaredDeps?.["@solana/wallet-adapter-phantom"],
+              },
+            }),
+          },
           onStage: (name) => setStage(labels[name] || ""),
           method: signMethod,
           // Devnet legacy pool transactions get a fresh blockhash right before the wallet opens (slow mobile approvals).

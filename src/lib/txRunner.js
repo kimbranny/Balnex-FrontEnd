@@ -72,6 +72,7 @@ export function describeError(error) {
     fallbackNotes: details.fallbackNotes ?? null,
     signingAttempts: details.attempts ?? null,
     timeline: details.timeline ?? null,
+    walletRoute: details.walletRoute ?? null,
     blockhashFailure: details.blockhashFailure ?? null,
     walletErrorCode: inner?.code ?? null,
     walletErrorMessage: inner?.message ?? null,
@@ -531,11 +532,61 @@ export async function refreshLegacyBlockhash(connection, tx, { reviewedFeeLampor
   });
   return { refreshed: true, feeLamports: fee };
 }
+
+// ---- Signing diagnostics (read-only; never alters a transaction, never weakens a check) ----
+// Removes secrets that could appear in error text: API keys in URLs and anything shaped like a 64-byte (secret key) base58 string.
+export function sanitizeText(text) {
+  return String(text ?? "")
+    .replace(/([?&](?:api[-_]?key|key|token|secret|auth)=)[^&\s)'"]+/gi, "$1[redacted]")
+    .replace(/\b[1-9A-HJ-NP-Za-km-z]{80,90}\b/g, "[redacted-long-base58]");
+}
+const stackOf = (e, max = 30) => (e?.stack ? sanitizeText(String(e.stack).split("\n").slice(0, max).join("\n")) : null);
+
+// The whole error chain (adapter wrapper -> wallet's own error), each with name, code, message and stack.
+export function errorChain(err) {
+  const chain = [];
+  const seen = new Set();
+  let cur = err;
+  while (cur && typeof cur === "object" && !seen.has(cur) && chain.length < 4) {
+    seen.add(cur);
+    chain.push({ name: cur.name ?? null, code: cur.code ?? null, message: sanitizeText(cur.message ?? ""), stack: stackOf(cur) });
+    cur = cur.error || cur.cause;
+  }
+  return chain;
+}
+
+// Signature slots of a transaction: which required signers have a signature, which are empty.
+export function signatureSlots(tx) {
+  try {
+    if (isVersioned(tx)) {
+      const keys = tx.message.staticAccountKeys;
+      return tx.signatures.map((sig, i) => ({ publicKey: keys[i]?.toBase58?.() ?? null, state: sig.some((b) => b !== 0) ? "populated" : "empty" }));
+    }
+    return tx.signatures.map((x) => ({ publicKey: x.publicKey?.toBase58?.() ?? null, state: x.signature ? "populated" : "empty" }));
+  } catch (err) {
+    return { error: sanitizeText(err?.message) };
+  }
+}
+// The bytes every signature must cover. (For a legacy transaction this is the compiled message with its CURRENT blockhash.)
+const messageBytes = (tx) => (isVersioned(tx) ? tx.message.serialize() : tx.serializeMessage());
+const sameBytes = (a, b) => !!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]);
+
+// Cryptographic verification of what the wallet returned, using web3.js's own check (ed25519 over the message bytes).
+// `present` = every signature that exists is valid; `complete` = additionally none is missing.
+export function verifyReturned(tx) {
+  if (isVersioned(tx)) return { supported: false, note: "versioned transaction: not checked here" };
+  try {
+    return { supported: true, present: tx.verifySignatures(false) === true, complete: tx.verifySignatures(true) === true };
+  } catch (err) {
+    return { supported: true, error: sanitizeText(err?.message) };
+  }
+}
 const attemptRecord = (method, err) => ({
   method,
   code: err?.error?.code ?? err?.code ?? null,
   name: err?.name ?? null,
   message: err?.error?.message || err?.message || null,
+  chain: errorChain(err),
 });
 
 async function signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline: tl = {}, refreshBlockhash = false, reviewedFeeLamports = null }) {
@@ -571,9 +622,35 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
 
   if (!useSignAndSend) {
     onStage?.("signing");
+    // Evidence captured around the ONE wallet request. All of it is read-only.
+    let bytesBefore = null;
+    try {
+      bytesBefore = Uint8Array.from(messageBytes(transaction));
+    } catch (err) {
+      tl.messageBeforeError = sanitizeText(err?.message);
+    }
+    const requiredBefore = signatureSlots(transaction);
+    tl.signingRequestedAt = new Date().toISOString();
+    tl.requiredSigners = Array.isArray(requiredBefore) ? requiredBefore.map((x) => x.publicKey) : null;
+    tl.signatureSlotsBefore = requiredBefore;
+    tl.walletReturned = null; // null until the wallet call settles
     try {
       signed = await signTransaction(transaction);
+      tl.walletReturned = true;
     } catch (err) {
+      tl.walletReturned = false;
+      tl.walletThrewBeforeReturning = true;
+      tl.signatureSlotsAfterError = signatureSlots(transaction); // did the wallet touch our object before throwing?
+      try {
+        tl.messageUnchangedAfterError = sameBytes(bytesBefore, messageBytes(transaction));
+      } catch {
+        tl.messageUnchangedAfterError = null;
+      }
+      tl.walletErrorChain = errorChain(err);
+      tl.failedWhere = "inside the wallet's signTransaction call (adapter or wallet app), before any BALNEX serialization";
+      tl.requestToFailureMs = Date.now() - Date.parse(tl.signingRequestedAt);
+      tl.signedAt = null;
+
       console.error("Wallet signTransaction error:", err);
       attempts.push(attemptRecord("signTransaction", err));
       if (isUserReject(err)) {
@@ -590,6 +667,19 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
     }
     tl.signedAt = new Date().toISOString();
     tl.msFromSignRequestToSigned = tl.ageAtSignRequestMs;
+    tl.returnedSameObject = signed === transaction;
+    tl.returnedKind = isVersioned(signed) ? "versioned" : signed && typeof signed.serializeMessage === "function" ? "legacy" : typeof signed;
+    tl.signatureSlotsAfter = signatureSlots(signed);
+    tl.signatureVerification = verifyReturned(signed);
+    try {
+      const afterBytes = messageBytes(signed);
+      tl.messageUnchangedBySigning = sameBytes(bytesBefore, afterBytes);
+      tl.blockhashAfterSigning = isVersioned(signed) ? signed.message.recentBlockhash : signed.recentBlockhash;
+      tl.feePayerAfterSigning = (isVersioned(signed) ? signed.message.staticAccountKeys[0] : signed.feePayer)?.toBase58?.() ?? null;
+    } catch (err) {
+      tl.messageUnchangedBySigning = null;
+      tl.messageAfterError = sanitizeText(err?.message);
+    }
     onStage?.("submitting");
     try {
       signature = await connection.sendRawTransaction(signed.serialize(), {
