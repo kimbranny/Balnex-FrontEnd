@@ -22,7 +22,8 @@ import RemoveLiquidity from "../components/RemoveLiquidity";
 import { deletePoolRecord, loadPoolRecords, markPoolRecord, savePoolRecord, verifyPool } from "../lib/pools";
 import { assertExpectedNetwork, clusterLabel } from "../lib/network";
 import { buildSubmittedRecord, isRecoveryRecord, mayRebuildAfter } from "../lib/poolRecovery";
-import { loadRaydium, prepareCreatePool, readLpAccounts, readMint } from "../lib/raydium";
+import { applyComputeBudget, loadRaydium, prepareCreatePool, readLpAccounts, readMint } from "../lib/raydium";
+import { MARGIN_PERCENT, PRIORITY_MICROLAMPORTS, costBreakdown, limitFromSimulation } from "../lib/computeBudget";
 import {
   canUnlockLaunch,
   getRemoveAttemptToShow,
@@ -33,6 +34,7 @@ import {
 import {
   StageError,
   inspectTransaction,
+  describeFee,
   estimateNetworkFee,
   signSendConfirm,
   simulateWithCost,
@@ -371,7 +373,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       });
     }
 
-    const inspection = await inspectTransaction(connection, tx, publicKey, prepared.programId);
+    let inspection = await inspectTransaction(connection, tx, publicKey, prepared.programId);
     if (inspection.problems.length) {
       throw new StageError("prepare", `Transaction check failed: ${inspection.problems.join(" ")}`, {
         submitted: false,
@@ -386,6 +388,31 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       if (err instanceof StageError) err.details = { ...err.details, inspection };
       throw err;
     }
+    // BALNEX-owned compute budget (Devnet legacy only): the limit comes from the simulation above plus a safety margin,
+    // is added as the first instruction(s) BEFORE the wallet sees the transaction, and the transaction is then
+    // inspected and simulated again exactly as it will be signed. With instructions present Phantom does not add its own.
+    let budget = null;
+    if (legacy && CLUSTER === "devnet") {
+      let units;
+      try {
+        units = limitFromSimulation(sim.unitsConsumed);
+      } catch (err) {
+        throw new StageError("simulation", err.message, { submitted: false, inspection });
+      }
+      applyComputeBudget(tx, { units, microLamports: PRIORITY_MICROLAMPORTS });
+      budget = { units, microLamports: PRIORITY_MICROLAMPORTS, simulatedUnits: sim.unitsConsumed, marginPercent: MARGIN_PERCENT };
+      inspection = await inspectTransaction(connection, tx, publicKey, prepared.programId);
+      if (inspection.problems.length) {
+        throw new StageError("prepare", `Transaction check failed: ${inspection.problems.join(" ")}`, { submitted: false, inspection });
+      }
+      try {
+        sim = await simulateWithCost(connection, tx, publicKey);
+      } catch (err) {
+        if (err instanceof StageError) err.details = { ...err.details, inspection };
+        throw err;
+      }
+      budget.finalSimulatedUnits = sim.unitsConsumed;
+    }
     // Diagnostic only (never blocks, never throws): decoded instructions, lookup-table state and the RPC's
     // fee estimate, kept with the inspection so a wallet failure can be analysed from "Technical details".
     inspection.detail = await describeTransaction(connection, tx, {
@@ -396,13 +423,27 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     // The cluster's own estimate (base + any priority fee). If it can't be had, the review fails visibly instead of
     // showing an invented number, because the balance check below depends on it.
     const networkFee = await estimateNetworkFee(connection, tx);
+    // Base + priority computed from the final message itself. With BALNEX's own budget it must equal the RPC's number.
+    let local = null;
+    try {
+      local = describeFee(tx);
+    } catch {
+      local = null;
+    }
+    if (budget && local?.total !== networkFee) {
+      throw new StageError("prepare", `The fee BALNEX computed from the transaction (${local?.total ?? "unknown"}) doesn't match the network's (${networkFee}). Nothing was sent.`, {
+        submitted: false,
+        feeMismatch: true,
+        extra: { local, rpcFee: networkFee },
+      });
+    }
+    const split = local && local.total === networkFee ? local : null;
 
     const deposit = Number(solRaw);
     const poolFee = prepared.createPoolFeeLamports;
-    const outflow = sim.outflow ?? deposit + poolFee;
-    const rent = Math.max(0, outflow - deposit - poolFee);
-    const total = deposit + poolFee + rent + networkFee;
     const balance = await connection.getBalance(publicKey, "confirmed");
+    // Every cost once: deposit, Raydium fee, rent (the rest of the simulated outflow) and the network fee.
+    const cost = costBreakdown({ deposit, poolFee, outflow: sim.outflow, baseFee: split?.baseFee, priorityFee: split?.priorityFee, networkFee, balance });
 
     return {
       owner, // the wallet this review was built for
@@ -413,7 +454,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       mintInfo,
       tokenRaw,
       solRaw,
-      cost: { deposit, poolFee, rent, networkFee, total, balance },
+      cost,
+      budget,
       simLogs: sim.logs,
     };
   }
@@ -523,6 +565,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
             inspection,
             transactionFormat,
             fallbackNotes: notes,
+            computeBudget: active.budget,
             walletRoute: describeWalletRoute(wallet, {
               feePayer: inspection?.feePayer ?? null,
               declared: {
@@ -538,6 +581,9 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
           // Devnet legacy pool transactions get a fresh blockhash right before the wallet opens (slow mobile approvals).
           refreshBlockhash: active.legacy && CLUSTER === "devnet",
           reviewedFeeLamports: active.cost.networkFee,
+          // Strict check (only with BALNEX's own compute budget): the wallet must sign exactly what was reviewed.
+          enforceIntegrity: !!active.budget,
+          expectedBudget: active.budget ? { units: active.budget.units, microLamports: active.budget.microLamports } : null,
           // Saved the moment the wallet-signed transaction is submitted, BEFORE confirmation and
           // verification, so a timeout or failed lookup can never make a possibly-landed pool
           // unrecoverable. It is marked as an unverified recovery record until the chain confirms it.
@@ -879,10 +925,21 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                     <dd>{sol(plan.cost.deposit)} SOL</dd>
                     <dt>Raydium pool creation fee</dt>
                     <dd>{sol(plan.cost.poolFee)} SOL</dd>
-                    <dt>Account rent (est., refundable only when accounts close)</dt>
+                    <dt>Account rent for the new pool accounts (est.)</dt>
                     <dd>{sol(plan.cost.rent)} SOL</dd>
-                    <dt>Network fee</dt>
-                    <dd>{sol(plan.cost.networkFee)} SOL</dd>
+                    {plan.cost.baseFee != null ? (
+                      <>
+                        <dt>Network fee: base</dt>
+                        <dd>{sol(plan.cost.baseFee)} SOL</dd>
+                        <dt>Network fee: priority</dt>
+                        <dd>{sol(plan.cost.priorityFee)} SOL</dd>
+                      </>
+                    ) : (
+                      <>
+                        <dt>Network fee</dt>
+                        <dd>{sol(plan.cost.networkFee)} SOL</dd>
+                      </>
+                    )}
                     <dt className="total">Total leaving your wallet</dt>
                     <dd className="total">≈ {sol(plan.cost.total)} SOL</dd>
                     <dt>Your balance</dt>

@@ -5,12 +5,13 @@
 //
 // The SDK only BUILDS the transaction here. Signing, sending, confirming and
 // verifying are done by ./txRunner so every failure reports the exact stage.
-import { PublicKey } from "@solana/web3.js";
+import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, getMint, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import BN from "bn.js";
 import { CLUSTER, WSOL_MINT } from "../config";
 import { StageError } from "./txRunner";
 import { poolBuildsLegacyByDefault } from "./poolBuildMode";
+import { COMPUTE_BUDGET_PROGRAM_ID, budgetInstructionSpecs } from "./computeBudget";
 import { addSlippageBps, checkPlanAgainstTransaction, computePair, withCap } from "./addLiquidity";
 import { burnForPercent, checkWithdrawAgainstTransaction, computeWithdraw, lpAccountView, removeSlippageBps } from "./removeLiquidity";
 
@@ -213,6 +214,23 @@ export async function prepareCreatePool(raydium, { mintInfo, tokenRaw, solRaw, l
     lpMint: address.lpMint?.toBase58?.() || "",
     createPoolFeeLamports: Number(feeConfig.createPoolFee ?? 0) || 0,
   };
+}
+
+// Prepends BALNEX's own ComputeBudget instructions to an UNSIGNED legacy transaction (same order the pinned SDK's
+// `computeBudgetConfig` produces). Refuses if the transaction is signed or already carries a ComputeBudget instruction,
+// so the budget can never be applied twice or change a signed message.
+export function applyComputeBudget(tx, { units, microLamports }) {
+  if (tx.signatures?.some((s) => s.signature)) {
+    throw new StageError("prepare", "Can't change the compute budget of a signed transaction.", { submitted: false });
+  }
+  if (tx.instructions.some((ix) => ix.programId.toBase58() === COMPUTE_BUDGET_PROGRAM_ID)) {
+    throw new StageError("prepare", "The transaction already has compute-budget instructions.", { submitted: false });
+  }
+  const added = budgetInstructionSpecs({ units, microLamports }).map(
+    (spec) => new TransactionInstruction({ programId: new PublicKey(spec.programId), keys: [], data: Buffer.from(spec.data) })
+  );
+  tx.instructions.unshift(...added);
+  return added.length;
 }
 
 export async function fetchPool(raydium, poolId) {
