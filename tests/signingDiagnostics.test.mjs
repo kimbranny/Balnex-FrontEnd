@@ -77,6 +77,6 @@ t.ok("route contains no key material fields", !/secret|private|seed/i.test(Objec
   t.ok("Create Pool passes the wallet route into the failure context", /walletRoute: describeWalletRoute\(wallet/.test(src));
   t.ok("describeError exposes walletRoute and timeline", /walletRoute: details\.walletRoute/.test(lib) && /timeline: details\.timeline/.test(lib));
   const code = lib.replace(/\/\/.*$/gm, "");
-  t.ok("no signature check was weakened: serialize in the runner is still strict, and requireAllSignatures:false appears only for inspection", (code.match(/signed\.serialize\(\)/g) || []).length === 1 && (code.match(/requireAllSignatures: false/g) || []).length === 1);
+  t.ok("no signature check was weakened: serialize in the runner is still strict, and requireAllSignatures:false appears only in read-only size measurements", (code.match(/signed\.serialize\(\)/g) || []).length === 1 && (code.match(/requireAllSignatures: false/g) || []).length === 2);   // inspection size check + message-size summary: both read-only
   t.ok("still exactly one signTransaction call site", (code.match(/await signTransaction\(/g) || []).length === 1); }
 process.exit(t.done("signingDiagnostics (MOCKED)") ? 1 : 0);

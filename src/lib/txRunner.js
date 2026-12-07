@@ -393,7 +393,10 @@ export async function signSendConfirm({ connection, transaction, signTransaction
   try {
     return await signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline, refreshBlockhash, reviewedFeeLamports });
   } catch (err) {
-    if (err instanceof StageError) err.details = { ...context, timeline, ...err.details };
+    if (err instanceof StageError) {
+      finalizeTimeline(timeline);
+      err.details = { ...context, timeline, ...err.details };
+    }
     throw err;
   }
 }
@@ -417,13 +420,18 @@ export function endpointIdentity(connection) {
   }
 }
 
-const heightNow = async (connection) => {
+// Block height WITH the time the reading came back, so the real block production rate can be computed afterwards.
+const readHeight = async (connection) => {
+  const startedAt = Date.now();
+  let height = null;
   try {
     const h = await connection.getBlockHeight?.("confirmed");
-    return typeof h === "number" ? h : null;
+    height = typeof h === "number" ? h : null;
   } catch {
-    return null;
+    height = null;
   }
+  const endedAt = Date.now();
+  return { height, at: new Date(endedAt).toISOString(), rttMs: endedAt - startedAt };
 };
 
 // Network fee for a built transaction, from the cluster itself (getFeeForMessage covers the base signature fee AND any
@@ -523,6 +531,7 @@ export async function refreshLegacyBlockhash(connection, tx, { reviewedFeeLampor
     previousBlockhash: previous.blockhash,
     previousLastValidBlockHeight: previous.lastValidBlockHeight,
     previousBlockhashAgeMs: previous.at ? Date.now() - previous.at : null,
+    previousBlockhashAcquiredAt: previous.at ? new Date(previous.at).toISOString() : null,
     blockhash: latest.blockhash,
     lastValidBlockHeight: latest.lastValidBlockHeight,
     blockhashAcquiredAt: new Date(tx.blockhashAcquiredAt).toISOString(),
@@ -581,6 +590,130 @@ export function verifyReturned(tx) {
     return { supported: true, error: sanitizeText(err?.message) };
   }
 }
+
+// ---- Message summary and comparison (read-only) ----
+const b58 = (k) => k?.toBase58?.() ?? String(k);
+const fnv1a = (u) => {
+  let h = 0x811c9dc5;
+  for (const b of u) {
+    h ^= b;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+};
+const hexPrefix = (u, n = 16) => Buffer.from(u.slice(0, n)).toString("hex");
+
+// What a transaction's message contains: blockhash, fee payer, account list, and every instruction (program, accounts, data
+// fingerprint). Works for legacy and versioned messages; instruction accounts are resolved to public keys so that a pure
+// re-ordering of the message's account list is not mistaken for a different operation.
+export function summariseMessage(tx) {
+  try {
+    const msg = isVersioned(tx) ? tx.message : tx.compileMessage();
+    const keys = msg.staticAccountKeys.map(b58);
+    const label = (i) => keys[i] ?? `lookup-table-account#${i - keys.length}`;
+    const instructions = msg.compiledInstructions.map((ci, index) => {
+      const data = Uint8Array.from(ci.data);
+      return { index, programId: label(ci.programIdIndex), accounts: ci.accountKeyIndexes.map(label), dataBytes: data.length, dataHash: fnv1a(data), dataHexPrefix: hexPrefix(data) };
+    });
+    let sizeBytes = null;
+    try {
+      sizeBytes = isVersioned(tx) ? tx.serialize().length : tx.serialize({ requireAllSignatures: false, verifySignatures: false }).length;
+    } catch {
+      sizeBytes = null;
+    }
+    return {
+      blockhash: msg.recentBlockhash ?? null,
+      feePayer: keys[0] ?? null,
+      header: { ...msg.header },
+      accountKeys: keys,
+      lookupTables: (msg.addressTableLookups ?? []).length,
+      instructions,
+      sizeBytes,
+    };
+  } catch (err) {
+    return { error: sanitizeText(err?.message || err) };
+  }
+}
+
+const canon = (ix) => `${ix.programId}|${ix.accounts.join(",")}|${ix.dataBytes}:${ix.dataHash}`;
+const countMap = (list) => list.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map());
+const multisetDiff = (a, b) => {
+  const out = [];
+  const bc = countMap(b);
+  for (const x of a) {
+    if (bc.get(x) > 0) bc.set(x, bc.get(x) - 1);
+    else out.push(x);
+  }
+  return out;
+};
+
+// Exactly what differs between the message we reviewed and the one the wallet signed. Reported, never "fixed".
+export function diffMessages(before, after) {
+  if (!before || !after || before.error || after.error) {
+    return { comparable: false, unexpected: null, note: `couldn't compare (${before?.error || after?.error || "missing summary"})` };
+  }
+  const bIx = before.instructions.map(canon);
+  const aIx = after.instructions.map(canon);
+  const removed = multisetDiff(bIx, aIx);
+  const added = multisetDiff(aIx, bIx);
+  const sameInstructionSet = removed.length === 0 && added.length === 0;
+  const instructionOrderChanged = sameInstructionSet && bIx.join("\n") !== aIx.join("\n");
+  const keysRemoved = multisetDiff(before.accountKeys, after.accountKeys);
+  const keysAdded = multisetDiff(after.accountKeys, before.accountKeys);
+  const sameKeySet = keysRemoved.length === 0 && keysAdded.length === 0;
+  const accountOrderChanged = sameKeySet && before.accountKeys.join(",") !== after.accountKeys.join(",");
+  const changes = {
+    blockhash: before.blockhash !== after.blockhash ? { before: before.blockhash, after: after.blockhash } : null,
+    feePayer: before.feePayer !== after.feePayer ? { before: before.feePayer, after: after.feePayer } : null,
+    header: JSON.stringify(before.header) !== JSON.stringify(after.header) ? { before: before.header, after: after.header } : null,
+    instructionCount: before.instructions.length !== after.instructions.length ? { before: before.instructions.length, after: after.instructions.length } : null,
+    instructionsAdded: added.length ? after.instructions.filter((ix) => added.includes(canon(ix))) : [],
+    instructionsRemoved: removed.length ? before.instructions.filter((ix) => removed.includes(canon(ix))) : [],
+    instructionOrderChanged,
+    accountKeysAdded: keysAdded,
+    accountKeysRemoved: keysRemoved,
+    accountOrderChanged,
+    lookupTables: before.lookupTables !== after.lookupTables ? { before: before.lookupTables, after: after.lookupTables } : null,
+    sizeBytes: before.sizeBytes !== after.sizeBytes ? { before: before.sizeBytes, after: after.sizeBytes } : null,
+  };
+  const messageIdentical =
+    !changes.blockhash && !changes.feePayer && !changes.header && sameInstructionSet && !instructionOrderChanged && sameKeySet && !accountOrderChanged && !changes.lookupTables;
+  const notes = [];
+  if (changes.feePayer) notes.push("FEE PAYER CHANGED");
+  if (changes.blockhash) notes.push("blockhash changed");
+  if (added.length) notes.push(`${added.length} instruction(s) ADDED by the wallet`);
+  if (removed.length) notes.push(`${removed.length} instruction(s) REMOVED by the wallet`);
+  if (instructionOrderChanged) notes.push("instruction order changed");
+  if (keysAdded.length) notes.push(`${keysAdded.length} account(s) added`);
+  if (keysRemoved.length) notes.push(`${keysRemoved.length} account(s) removed`);
+  if (accountOrderChanged) notes.push("account list re-ordered (same accounts)");
+  if (changes.header) notes.push("signer/writable header changed");
+  if (changes.lookupTables) notes.push("lookup tables changed");
+  return { comparable: true, messageIdentical, unexpected: !messageIdentical, notes, changes };
+}
+
+const rate = (h1, t1, h2, t2) => {
+  const dt = (Date.parse(t2) - Date.parse(t1)) / 1000;
+  if (h1 == null || h2 == null || !(dt > 0)) return null;
+  return Math.round(((h2 - h1) / dt) * 100) / 100;
+};
+// Derived numbers for the report. Pure arithmetic on what was recorded; idempotent.
+export function finalizeTimeline(tl) {
+  const d = {};
+  if (tl.signingRequestedAt && tl.signedAt) d.signRequestToSignedMs = Date.parse(tl.signedAt) - Date.parse(tl.signingRequestedAt);
+  // Block production rate from two independent pairs of (height, time):
+  const viaHeights = rate(tl.heightAtSignRequest, tl.heightAtSignRequestAt, tl.heightAtSubmit, tl.heightAtSubmitAt);
+  const viaBlockhashes = tl.refreshedBeforeSigning ? rate(tl.previousLastValidBlockHeight, tl.previousBlockhashAcquiredAt, tl.lastValidBlockHeight, tl.blockhashAcquiredAt) : null;
+  d.blocksPerSecond = { fromHeightReadings: viaHeights, fromBlockhashRefresh: viaBlockhashes };
+  const r = viaHeights ?? viaBlockhashes;
+  d.estimatedBlockhashLifetimeSeconds = r ? Math.round((150 / r) * 10) / 10 : null; // a blockhash is valid for 150 blocks
+  if (tl.lastValidBlockHeight != null && tl.heightAtSignRequest != null) d.blocksLeftAtSignRequest = tl.lastValidBlockHeight - tl.heightAtSignRequest;
+  if (tl.lastValidBlockHeight != null && tl.heightAtSubmit != null) d.blocksPastExpiryAtSubmit = tl.heightAtSubmit - tl.lastValidBlockHeight;
+  if (tl.signedAt && tl.submissionErrorAt) d.signedToSubmissionErrorMs = Date.parse(tl.submissionErrorAt) - Date.parse(tl.signedAt);
+  if (tl.submissionErrorAt && tl.heightAtSubmitAt) d.submissionErrorToHeightReadingMs = Date.parse(tl.heightAtSubmitAt) - Date.parse(tl.submissionErrorAt);
+  tl.derived = d;
+  return d;
+}
 const attemptRecord = (method, err) => ({
   method,
   code: err?.error?.code ?? err?.code ?? null,
@@ -615,7 +748,10 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
     });
   }
 
-  tl.heightAtSignRequest = await heightNow(connection);
+  const hSign = await readHeight(connection);
+  tl.heightAtSignRequest = hSign.height;
+  tl.heightAtSignRequestAt = hSign.at;
+  tl.heightAtSignRequestRttMs = hSign.rttMs;
   const attempts = [];
   let signature = null;
   let signed = null;
@@ -630,7 +766,9 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
       tl.messageBeforeError = sanitizeText(err?.message);
     }
     const requiredBefore = signatureSlots(transaction);
-    tl.signingRequestedAt = new Date().toISOString();
+    tl.reviewedMessage = summariseMessage(transaction);
+    const requestedAtMs = Date.now();
+    tl.signingRequestedAt = new Date(requestedAtMs).toISOString();
     tl.requiredSigners = Array.isArray(requiredBefore) ? requiredBefore.map((x) => x.publicKey) : null;
     tl.signatureSlotsBefore = requiredBefore;
     tl.walletReturned = null; // null until the wallet call settles
@@ -665,8 +803,15 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
         { submitted: false, attempts, phantomInternal: isPhantomInternal(err), cause: err, walletCode: err?.error?.code ?? err?.code ?? null }
       );
     }
-    tl.signedAt = new Date().toISOString();
-    tl.msFromSignRequestToSigned = tl.ageAtSignRequestMs;
+    const signedAtMs = Date.now();
+    tl.signedAt = new Date(signedAtMs).toISOString();
+    tl.msFromSignRequestToSigned = signedAtMs - requestedAtMs; // the real wait inside the wallet
+    tl.signedMessage = summariseMessage(signed);
+    tl.signedMessageDiff = diffMessages(tl.reviewedMessage, tl.signedMessage);
+    if (tl.signedMessageDiff.unexpected) {
+      // Flagged, never silently accepted or "corrected": the transaction flow itself is unchanged.
+      console.warn("BALNEX: the wallet returned a message that differs from the one that was reviewed:", tl.signedMessageDiff.notes);
+    }
     tl.returnedSameObject = signed === transaction;
     tl.returnedKind = isVersioned(signed) ? "versioned" : signed && typeof signed.serializeMessage === "function" ? "legacy" : typeof signed;
     tl.signatureSlotsAfter = signatureSlots(signed);
@@ -681,6 +826,7 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
       tl.messageAfterError = sanitizeText(err?.message);
     }
     onStage?.("submitting");
+    tl.submitStartedAt = new Date().toISOString();
     try {
       signature = await connection.sendRawTransaction(signed.serialize(), {
         skipPreflight: false,
@@ -688,12 +834,17 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
         maxRetries: 5,
       });
     } catch (err) {
+      tl.submissionErrorAt = new Date().toISOString();
       console.error("Submission error:", err);
       let logs = err?.logs ?? null;
       if (!logs && typeof err?.getLogs === "function") {
         logs = await err.getLogs(connection).catch(() => null);
       }
-      tl.heightAtSubmit = await heightNow(connection);
+      tl.logsFetchedAt = new Date().toISOString();
+      const hSub = await readHeight(connection);
+      tl.heightAtSubmit = hSub.height;
+      tl.heightAtSubmitAt = hSub.at;
+      tl.heightAtSubmitRttMs = hSub.rttMs;
       let blockhashFailure = null;
       if (/blockhash not found/i.test(`${err?.message || ""} ${(logs || []).join(" ")}`)) {
         blockhashFailure = await classifyBlockhashFailure(connection, tl);
@@ -772,7 +923,8 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
     );
   }
 
-  return { signature, status: result.status };
+  finalizeTimeline(tl);
+  return { signature, status: result.status, timeline: tl };
 }
 
 // Confirms the pool account really exists on-chain and belongs to the CPMM program.
