@@ -743,17 +743,16 @@ export default function App() {
         </div>
       </header>
 
-      {/* MENU */}
-      {menuOpen && (
-        <>
-          <div className="menu-backdrop" onClick={() => setMenuOpen(false)} />
-          <nav className="nav-links" id="main-menu" aria-label="Menu">
+      {/* MENU: a persistent sidebar on desktop, a slide-in drawer on small screens (same items, same handlers) */}
+      {menuOpen && <div className="menu-backdrop" onClick={() => setMenuOpen(false)} />}
+          <nav className={menuOpen ? "nav-links open" : "nav-links"} id="main-menu" aria-label="Menu">
             <div className="menu-heading">NAVIGATION</div>
             {NAVIGATION.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 className={page === item.id ? "nav-item selected" : "nav-item"}
+                aria-current={page === item.id ? "page" : undefined}
                 onClick={() => navigate(item.id)}
               >
                 <span className="nav-icon">{item.icon}</span>
@@ -764,8 +763,6 @@ export default function App() {
             <ToolsMenuGroup route={route} onNavigate={navigate} />
             <div className="menu-footer">BALNEX · SOLANA · {CLUSTER.toUpperCase()}</div>
           </nav>
-        </>
-      )}
 
       <main className="main">
         <NetworkBanner />
