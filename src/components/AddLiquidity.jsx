@@ -204,6 +204,11 @@ export default function AddLiquidity({
     setDone(null);
     setReview(null);
     try {
+      // The handler re-parses the amount itself (never trusts that the button was enabled for this exact text).
+      const reparsed = typed ? parseAmount(amountText, typed.decimals) : null;
+      if (!reparsed?.ok) {
+        throw new StageError("prepare", reparsed?.error || "Enter an amount to continue.", { submitted: false });
+      }
       if (unresolved) {
         throw new StageError("prepare", "An earlier add to this pool is still unresolved. Recheck it before adding again.", { submitted: false });
       }
@@ -219,7 +224,7 @@ export default function AddLiquidity({
       setBalances(fresh);
 
       setStage("Building the transaction…");
-      const prepared = await prepareAddLiquidity(raydium, { poolId, inputRaw: estimate.parsed.raw, baseIn, slippagePercent: slippage });
+      const prepared = await prepareAddLiquidity(raydium, { poolId, inputRaw: reparsed.raw, baseIn, slippagePercent: slippage });
       const { plan } = prepared;
       const tx = prepared.built.transaction;
 
@@ -283,6 +288,19 @@ export default function AddLiquidity({
     setBusy(true);
     setFailure(null);
     try {
+      // Re-validated right before signing: both sides' amounts, and the SOL balance, against the built plan.
+      const recheck = validateAdd({
+        sides,
+        baseIn: review.plan.baseIn,
+        inputRaw: review.plan.inputRaw,
+        otherRaw: review.plan.otherRaw,
+        capInRaw: review.plan.capInRaw,
+        capOtherRaw: review.plan.capOtherRaw,
+        balances: review.balances,
+      });
+      if (!recheck.ok) {
+        throw new StageError("prepare", recheck.problems.map((p) => p.message).join(" "), { submitted: false });
+      }
       if (Date.now() - review.builtAt > PLAN_MAX_AGE_MS) {
         setReview(null);
         throw new StageError("prepare", "The preview is out of date (its blockhash may have expired). Review again; nothing was sent.", { submitted: false, staleBlockhash: true });
@@ -695,6 +713,11 @@ export default function AddLiquidity({
                 {!busy && !unresolved && !crossBlock && <span> →</span>}
               </button>
               {!balances && !balancesLoading && !balancesError && <small className="helper">Waiting for your balances…</small>}
+              {typed && estimate?.parsed?.kind === "empty" && !busy && (
+                <small className="helper" role="status" data-testid="add-block-reason">
+                  Enter an amount to continue.
+                </small>
+              )}
             </>
           )}
 

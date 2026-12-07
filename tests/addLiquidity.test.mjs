@@ -246,6 +246,7 @@ const { computePair, withCap, addSlippageBps, checkPlanAgainstTransaction } = gl
 const StageError = globalThis.__R.StageError;
 class PublicKey { constructor(v) { if (v === "bad") throw new Error("Invalid public key"); this.v = v; } equals(o) { return o?.v === this.v || o?.id === this.v; } toBase58() { return this.v; } }
 class BN { constructor(v) { this.v = BigInt(v); } toString() { return this.v.toString(); } }
+${fs.readFileSync("src/lib/solAmount.js", "utf8").replace(/^export /gm, "")}
 `;
 const RAY = await loadSrc("lib/raydium.js", rayPrelude);
 const CPMM = "CPMMPROGRAM";

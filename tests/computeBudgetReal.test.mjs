@@ -23,7 +23,7 @@ globalThis.__W3 = W3;
 const { Keypair, Transaction, SystemProgram, ComputeBudgetProgram, TransactionInstruction, PublicKey } = W3;
 const CB_SRC = fs.readFileSync("src/lib/computeBudget.js", "utf8").replace(/^export /gm, "");
 const C = await loadSrc("lib/computeBudget.js");
-const RAY = await loadSrc("lib/raydium.js", `class StageError extends Error{constructor(s,m,d){super(m);this.stage=s;this.details=d}};const { PublicKey, TransactionInstruction } = globalThis.__W3;\n${CB_SRC}`);
+const RAY = await loadSrc("lib/raydium.js", `class StageError extends Error{constructor(s,m,d){super(m);this.stage=s;this.details=d}};const { PublicKey, TransactionInstruction } = globalThis.__W3;\n${CB_SRC}\n${fs.readFileSync("src/lib/solAmount.js", "utf8").replace(/^export /gm, "")}`);
 const R = await loadSrc("lib/txRunner.js", `const { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } = globalThis.__W3;\n${CB_SRC}`);
 
 // 1. the pin

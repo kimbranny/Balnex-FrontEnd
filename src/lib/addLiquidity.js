@@ -106,6 +106,11 @@ export function validateAdd({ sides, baseIn, inputRaw, otherRaw, capInRaw, capOt
   const sol = BigInt(balances?.sol ?? 0n);
 
   const check = (side, amount, ceiling) => {
+    if (side.isSol && !(BigInt(amount ?? 0n) > 0n)) {
+      // A SOL side with no (or zero) amount is never executable, whichever side the user typed.
+      problems.push({ side: "sol", kind: "missing_sol_amount", message: "The SOL amount must be greater than zero." });
+      return;
+    }
     if (side.isSol) {
       const need = BigInt(ceiling) + reserve;
       if (sol < need) {

@@ -61,6 +61,7 @@ export function useSolBalance() {
   }, [connection, publicKey, refresh]);
 
   return {
+    lamports, // exact integer lamports (null until read); use this, not `sol`, for validation
     sol: lamports === null ? null : lamports / LAMPORTS_PER_SOL,
     loading,
     error,

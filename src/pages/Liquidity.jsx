@@ -15,7 +15,9 @@ import PoolPanel from "../components/PoolPanel";
 import { markLiquidityCreated, markLiquidityRemoved, useActiveLaunch } from "../lib/launch";
 import AddLiquidity from "../components/AddLiquidity";
 import PoolFinder from "../components/PoolFinder";
-import { getUnresolvedAdd, resolveAddAttempt, updateAddAttempt } from "../lib/addLiquidity";
+import { getUnresolvedAdd, parseAmount, resolveAddAttempt, updateAddAttempt } from "../lib/addLiquidity";
+import { assertPositiveLamports, evaluateSolAmount, parseSolAmount } from "../lib/solAmount";
+import { useSolBalance } from "../lib/useSolBalance";
 import { LIQUIDITY_ATTEMPT_EVENTS } from "../lib/liquidityGuard";
 import { readTokenBalanceRaw } from "../lib/poolBalances";
 import RemoveLiquidity from "../components/RemoveLiquidity";
@@ -41,7 +43,7 @@ import {
   toFailure,
   verifyPoolAccount,
 } from "../lib/txRunner";
-import { fromRawUnits, shorten, toRawUnits } from "../lib/utils";
+import { fromRawUnits, shorten } from "../lib/utils";
 
 const PLAN_MAX_AGE_MS = 40000;
 const BUFFER_LAMPORTS = 5000000n; // keep 0.005 SOL spare for fees
@@ -61,6 +63,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   const { publicKey, connected, wallet, signAllTransactions, signTransaction, sendTransaction } = useWallet();
   const { open: openConnect } = useConnectSheet();
   const notify = useToast();
+  const { lamports: walletLamports } = useSolBalance();
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -339,12 +342,13 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     }
 
     const mintInfo = await readMint(connection, selected.mint);
-    const tokenRaw = toRawUnits(tokenAmount, mintInfo.decimals);
-    const solRaw = toRawUnits(solAmount, 9);
-
-    if (tokenRaw <= 0n || solRaw <= 0n) {
-      throw new StageError("prepare", "Enter a token amount and a SOL amount greater than zero.", { submitted: false });
-    }
+    // Validated again here, immediately before anything is built: no default amount is ever substituted.
+    const solParsed = parseSolAmount(solAmount);
+    if (!solParsed.ok) throw new StageError("prepare", solParsed.message, { submitted: false });
+    const tokenParsed = parseAmount(tokenAmount, mintInfo.decimals);
+    if (!tokenParsed.ok) throw new StageError("prepare", tokenParsed.error || "Enter a token amount.", { submitted: false });
+    const tokenRaw = tokenParsed.raw;
+    const solRaw = solParsed.lamports;
     if (tokenRaw > selected.raw) {
       throw new StageError("prepare", "You don't hold that many tokens.", { submitted: false });
     }
@@ -491,6 +495,12 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     setPlan(null);
     setSignMethod("sign");
 
+    // Not only a disabled button: the handler refuses a missing/invalid amount too.
+    if (poolBlock) {
+      setError(poolBlock);
+      return;
+    }
+
     if (!connected || !publicKey) {
       openConnect();
       return;
@@ -514,6 +524,15 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       setStage("");
     }
   }
+
+  // What blocks "Review pool cost" right now ("" = nothing). Same rules as the handler and the builder.
+  const solCheck = evaluateSolAmount(solAmount, { balanceLamports: walletLamports, reserveLamports: BUFFER_LAMPORTS, requireBalance: connected });
+  const tokenCheck = selected ? parseAmount(tokenAmount, selected.decimals) : null;
+  let poolBlock = "";
+  if (!solCheck.canProceed) poolBlock = solCheck.message;
+  else if (!selected) poolBlock = "Choose a token from your wallet first.";
+  else if (!tokenCheck.ok) poolBlock = tokenCheck.kind === "empty" ? "Enter a token amount to continue." : tokenCheck.error;
+  else if (tokenCheck.raw > selected.raw) poolBlock = "You don't hold that many tokens.";
 
   // Step 2: user confirmed the cost. Sign, send, confirm, verify.
   async function handleConfirmPool() {
@@ -542,6 +561,13 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
         setPlan(active);
       }
 
+      // Last check before the wallet is asked to sign: the amount being spent must still be a valid positive amount.
+      try {
+        assertPositiveLamports(active.solRaw, "SOL amount");
+        assertPositiveLamports(active.tokenRaw, "token amount");
+      } catch (err) {
+        throw new StageError("prepare", err.message, { submitted: false });
+      }
       if (BigInt(active.cost.balance) < BigInt(Math.ceil(active.cost.total)) + BUFFER_LAMPORTS) {
         const short = BigInt(Math.ceil(active.cost.total)) + BUFFER_LAMPORTS - BigInt(active.cost.balance);
         throw new StageError("prepare", `You need about ${sol(short)} more SOL to cover this pool.`, { submitted: false });
@@ -959,7 +985,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                     <button className="secondary-button" type="button" disabled={busy} onClick={() => setPlan(null)}>
                       Edit
                     </button>
-                    <button className="primary" type="button" disabled={busy} onClick={handleConfirmPool}>
+                    <button className="primary" type="button" disabled={busy || BigInt(plan.cost.balance) < BigInt(Math.ceil(plan.cost.total)) + BUFFER_LAMPORTS} onClick={handleConfirmPool}>
                       {busy ? stage || "Working…" : "Confirm and open wallet"}
                     </button>
                   </div>
@@ -977,10 +1003,15 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                     </div>
                   </div>
 
-                  <button className="primary" type="button" disabled={busy} onClick={handleReviewPool}>
+                  <button className="primary" type="button" disabled={busy || Boolean(poolBlock)} onClick={handleReviewPool}>
                     {busy ? stage || "Checking…" : "Review pool cost"}
                     {!busy && <span> →</span>}
                   </button>
+                  {poolBlock && !busy && (
+                    <small className="helper" role="status" data-testid="pool-block-reason">
+                      {poolBlock}
+                    </small>
+                  )}
                 </>
               )}
             </>

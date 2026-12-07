@@ -12,6 +12,18 @@ import { CLUSTER, WSOL_MINT } from "../config";
 import { StageError } from "./txRunner";
 import { poolBuildsLegacyByDefault } from "./poolBuildMode";
 import { COMPUTE_BUDGET_PROGRAM_ID, budgetInstructionSpecs } from "./computeBudget";
+import { assertPositiveLamports } from "./solAmount";
+
+// Last line of defence before a transaction is built: amounts must be positive integers, whatever the UI did.
+function requirePositiveAmounts(amounts) {
+  for (const [label, value] of amounts) {
+    try {
+      assertPositiveLamports(value, label);
+    } catch (err) {
+      throw new StageError("prepare", err.message, { submitted: false });
+    }
+  }
+}
 import { addSlippageBps, checkPlanAgainstTransaction, computePair, withCap } from "./addLiquidity";
 import { burnForPercent, checkWithdrawAgainstTransaction, computeWithdraw, lpAccountView, removeSlippageBps } from "./removeLiquidity";
 
@@ -152,6 +164,7 @@ export const CLASSIC_ONLY_MESSAGE =
 // Builds (does not send) the create-pool transaction.
 export async function prepareCreatePool(raydium, { mintInfo, tokenRaw, solRaw, legacy = false }) {
   if (!isClassicTokenProgram(mintInfo?.programId)) throw new StageError("prepare", CLASSIC_ONLY_MESSAGE, { submitted: false });
+  requirePositiveAmounts([["token amount", tokenRaw], ["SOL amount", solRaw]]);
   const sdk = await import("@raydium-io/raydium-sdk-v2");
   const isDevnet = CLUSTER === "devnet";
 
@@ -285,6 +298,7 @@ export async function loadPoolState(raydium, connection, poolId, injectedSdk) {
 // slippage CEILING on both token amounts (the program only takes what the LP amount actually needs).
 // The deposit instruction is then decoded from the built transaction and compared with the plan.
 export async function prepareAddLiquidity(raydium, { poolId, inputRaw, baseIn, slippagePercent, sdk: injectedSdk }) {
+  requirePositiveAmounts([["amount", inputRaw]]);
   const sdk = injectedSdk || (await import("@raydium-io/raydium-sdk-v2"));
 
   let state;
