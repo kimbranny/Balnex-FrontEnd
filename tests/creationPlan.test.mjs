@@ -28,7 +28,7 @@ t.ok("static: mint authority starts as the connected wallet; freeze authority is
 const revokeCall = app.slice(iRevoke - 120, iRevoke + 120);
 t.ok("static: the revoke signs with the wallet, sets the new authority to none", /mintKeypair\.publicKey,\s*publicKey,\s*AuthorityType\.MintTokens,\s*null/.test(revokeCall.replace(/\s+/g, " ").replace(/\( /g, "(")) || /publicKey,\s*AuthorityType\.MintTokens,\s*null/.test(revokeCall));
 t.ok("static: the metadata account is created locked iff Update Authority = revoke, in the same instruction (no later update needed)", /isMutable: updateAuthority !== "revoke"/.test(app));
-t.ok("static: verification expects the same mutability", /isMutable: updateAuthority !== "revoke" \}/.test(app));
+t.ok("static: verification expects the same mutability", /isMutable: updateAuthority !== "revoke"(, socials: [^}]*)? \}/.test(app));
 const keys = meta.slice(meta.indexOf("export function createMetadataInstruction"), meta.indexOf("export function setImmutableInstruction"));
 t.ok("static: create-metadata names mint authority, payer and update authority as the wallet, all signing", (keys.match(/pubkey: owner, isSigner: true/g) || []).length === 3);
 t.ok("static: the mint account itself is not a signer of the metadata instruction", /pubkey: new PublicKey\(mint\), isSigner: false/.test(keys));

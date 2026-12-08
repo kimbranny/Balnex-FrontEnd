@@ -14,6 +14,7 @@
 // The in-memory limiter is per server instance (Vercel may run several and recycles them), so it slows abuse but is
 // not a guarantee; add a Vercel Firewall rate-limit rule for a hard limit (docs/DEPLOYMENT.md).
 import { IMAGE_TYPES, MAX_DESCRIPTION_CHARS, MAX_IMAGE_BYTES, buildMetadataJson, isCid, validateImage } from "../src/lib/tokenMetadata.js";
+import { SOCIAL_KEYS, normalizeSocials } from "../src/lib/socialLinks.js";
 
 export const PINATA_ENDPOINT = "https://api.pinata.cloud/pinning/pinFileToIPFS";
 export const MAX_BODY_CHARS = Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 2048; // base64 of the largest image + fields
@@ -109,9 +110,19 @@ export function parseJsonRequest(body) {
     if (imageUri.length > 190 || !/^https:\/\/[A-Za-z0-9.\-_/:%]+$/.test(imageUri) || !isCid(cid)) throw new RequestError(400, "bad_fields", "The image address isn't a valid IPFS address.");
   }
   const imageMime = body.imageMime && IMAGE_TYPES.includes(String(body.imageMime)) ? String(body.imageMime) : "";
+  // Optional social links: only the four known keys, each re-validated with the same rules the form uses.
+  let socials;
+  if (body.socials !== undefined) {
+    if (!body.socials || typeof body.socials !== "object" || Array.isArray(body.socials)) throw new RequestError(400, "bad_fields", "The social links must be an object.");
+    const unknown = Object.keys(body.socials).filter((k) => !SOCIAL_KEYS.includes(k));
+    if (unknown.length) throw new RequestError(400, "bad_fields", "Unknown social link type.");
+    const checked = normalizeSocials(body.socials);
+    if (checked.hasErrors) throw new RequestError(400, "bad_fields", Object.values(checked.errors)[0]);
+    socials = checked.links;
+  }
   let json;
   try {
-    json = buildMetadataJson({ name, symbol, description, imageUri, imageMime });
+    json = buildMetadataJson({ name, symbol, description, imageUri, imageMime, socials });
   } catch (err) {
     throw new RequestError(400, "bad_fields", err.message);
   }

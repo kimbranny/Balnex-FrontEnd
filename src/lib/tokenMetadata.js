@@ -62,8 +62,10 @@ export function gatewayUrl(gateway, cid) {
   return `${base}${cid}`;
 }
 
+import { normalizeSocials, SOCIAL_KEYS } from "./socialLinks.js";
+
 // Metaplex fungible-token JSON. `image` is required for a logo; properties.files mirrors it for wallets that read it.
-export function buildMetadataJson({ name, symbol, description = "", imageUri = "", imageMime = "" }) {
+export function buildMetadataJson({ name, symbol, description = "", imageUri = "", imageMime = "", socials }) {
   if (!String(name || "").trim()) throw new Error("A token name is required for metadata.");
   if (!String(symbol || "").trim()) throw new Error("A token symbol is required for metadata.");
   if (description.length > MAX_DESCRIPTION_CHARS) throw new Error(`The description can be at most ${MAX_DESCRIPTION_CHARS} characters.`);
@@ -72,6 +74,15 @@ export function buildMetadataJson({ name, symbol, description = "", imageUri = "
   if (imageUri) {
     json.image = imageUri;
     json.properties = { files: [{ uri: imageUri, type: imageMime || "image/png" }], category: "image" };
+  }
+  if (socials && typeof socials === "object" && Object.keys(socials).length > 0) {
+    // Re-validated here so no caller (browser or server) can publish a link that fails the shared rules.
+    const checked = normalizeSocials(socials);
+    if (checked.hasErrors) throw new Error(Object.values(checked.errors)[0]);
+    if (checked.count > 0) {
+      if (checked.links.website) json.external_url = checked.links.website;
+      json.extensions = { ...checked.links };
+    }
   }
   return json;
 }
@@ -86,6 +97,11 @@ export function validateMetadataJson(json, expected = {}) {
   if (expected.name !== undefined && json.name !== expected.name) problems.push("The metadata name doesn't match the token.");
   if (expected.symbol !== undefined && json.symbol !== expected.symbol) problems.push("The metadata symbol doesn't match the token.");
   if (expected.image && json.image !== expected.image) problems.push("The metadata image doesn't match the uploaded logo.");
+  if (expected.socials) {
+    for (const key of SOCIAL_KEYS) {
+      if (expected.socials[key] && json.extensions?.[key] !== expected.socials[key]) problems.push(`The metadata doesn't contain the ${key} link that was entered.`);
+    }
+  }
   return problems;
 }
 
@@ -153,7 +169,7 @@ async function callUpload(payload, { fetchImpl = globalThis.fetch, timeoutMs = 3
 }
 
 export const uploadImage = ({ bytes, mime, filename }, opts) => callUpload({ kind: "image", mime, filename, data: bytesToBase64(bytes) }, opts);
-export const uploadMetadataJson = ({ name, symbol, description, imageUri, imageMime }, opts) => callUpload({ kind: "json", name, symbol, description, imageUri: imageUri || undefined, imageMime: imageMime || undefined }, opts);
+export const uploadMetadataJson = ({ name, symbol, description, imageUri, imageMime, socials }, opts) => callUpload({ kind: "json", name, symbol, description, imageUri: imageUri || undefined, imageMime: imageMime || undefined, socials: socials && Object.keys(socials).length ? socials : undefined }, opts);
 
 // ---------- upload cache (recovery) ----------
 // Remembers what was already uploaded for identical inputs, so a retry after a failed transaction reuses it
@@ -193,7 +209,7 @@ export async function sha256Hex(parts) {
 //   config: { gateway }    input: { image (data URL | null), name, symbol, description }
 // Throws an Error (UploadError for provider problems) with a message safe to show. Already-uploaded parts are
 // cached, so retrying after a failure never re-uploads them.
-export async function prepareMetadata({ image, name, symbol, description = "" }, config, { fetchImpl, onProgress = () => {} } = {}) {
+export async function prepareMetadata({ image, name, symbol, description = "", socials = {} }, config, { fetchImpl, onProgress = () => {} } = {}) {
   let img = null;
   if (image) {
     img = dataUrlToImage(image);
@@ -202,7 +218,7 @@ export async function prepareMetadata({ image, name, symbol, description = "" },
   }
   // The logo is cached by its own bytes (so editing the text doesn't re-pin it); the JSON by logo + text.
   const imageKey = img ? `img:${await sha256Hex([img.bytes])}` : "";
-  const key = await sha256Hex([img ? img.bytes : new Uint8Array(0), enc.encode(JSON.stringify([name, symbol, description]))]);
+  const key = await sha256Hex([img ? img.bytes : new Uint8Array(0), enc.encode(JSON.stringify([name, symbol, description, socials]))]);
   const cached = getCachedUpload(key);
   if (cached?.metadataUri) return { uri: cached.metadataUri, imageUri: cached.imageUri || "", cacheKey: key, reused: true };
 
@@ -214,13 +230,13 @@ export async function prepareMetadata({ image, name, symbol, description = "" },
     imageUri = gatewayUrl(config.gateway, cid);
     saveCachedUpload(imageKey, { imageUri });
   }
-  const json = buildMetadataJson({ name, symbol, description, imageUri, imageMime: img?.mime });
-  const problems = validateMetadataJson(json, { name: String(name).trim(), symbol: String(symbol).trim(), image: imageUri || undefined });
+  const json = buildMetadataJson({ name, symbol, description, imageUri, imageMime: img?.mime, socials });
+  const problems = validateMetadataJson(json, { name: String(name).trim(), symbol: String(symbol).trim(), image: imageUri || undefined, socials: json.extensions });
   if (problems.length) throw new Error(problems.join(" "));
 
   onProgress("Saving your token details…");
   // The server builds and pins the JSON itself from these fields; `json` above is what it should produce.
-  const cid = await uploadMetadataJson({ name: json.name, symbol: json.symbol, description: json.description, imageUri, imageMime: img?.mime }, { fetchImpl });
+  const cid = await uploadMetadataJson({ name: json.name, symbol: json.symbol, description: json.description, imageUri, imageMime: img?.mime, socials: json.extensions }, { fetchImpl });
   const uri = gatewayUrl(config.gateway, cid);
   if (enc.encode(uri).length > MAX_URI_BYTES) throw new Error("The metadata address is too long for on-chain storage. Use a shorter IPFS gateway address.");
   saveCachedUpload(key, { metadataUri: uri, imageUri });
@@ -266,7 +282,7 @@ export async function verifyTokenMetadata({ mint, expected }, { readMetadata, fe
   } catch (err) {
     return { state: "onchain_only", uri: onChain.uri, problems: [`The on-chain record is correct, but the metadata file couldn't be fetched yet (${err?.message || err}). New IPFS content can take a few minutes to appear on a gateway.`] };
   }
-  const jsonProblems = validateMetadataJson(json, { name: expected.name, symbol: expected.symbol, image: expected.image });
+  const jsonProblems = validateMetadataJson(json, { name: expected.name, symbol: expected.symbol, image: expected.image, socials: expected.socials });
   if (jsonProblems.length) return { state: "mismatch", problems: jsonProblems, uri: onChain.uri };
   return { state: "verified", uri: onChain.uri, problems: [] };
 }

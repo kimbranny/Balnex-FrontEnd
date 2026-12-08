@@ -2219,3 +2219,188 @@ pre {
     width: 100%;
   }
 }
+
+/* =====================================================================
+   GUIDED JOURNEY: centred heading, one consistent wizard width, Socials step, grouped review
+   Visual only; the wizard's behaviour lives in App.jsx.
+===================================================================== */
+
+/* Heading: centred, compact (no big empty hero) */
+.intro {
+  text-align: center;
+  padding: clamp(22px, 4vw, 36px) clamp(16px, 4vw, 40px);
+  margin-bottom: 20px;
+}
+
+.intro h1 {
+  max-width: none;
+  font-size: clamp(32px, 6.5vw, 52px);
+}
+
+.intro p {
+  margin-inline: auto;
+  max-width: 52ch;
+}
+
+/* The creation wizard: one consistent width, centred under the heading */
+.guided-panel,
+.main > .panel {
+  width: 100%;
+  max-width: 680px;
+  margin-inline: auto;
+}
+
+.guided-step-labels {
+  gap: 6px;
+}
+
+.guided-step-labels span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.guided-step-labels .current {
+  color: var(--accent-text);
+}
+
+.optional-tag {
+  padding: 2px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* Socials */
+.social-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.social-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.social-input input {
+  padding-left: 50px;
+}
+
+.social-icon {
+  position: absolute;
+  left: 8px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  background: var(--elevated);
+  color: var(--accent-text);
+  pointer-events: none;
+}
+
+.social-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.review-link .social-icon {
+  position: static;
+  display: inline-grid;
+  width: 24px;
+  height: 24px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.review-link .social-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.field-error {
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+/* Review: grouped sections with Edit */
+.review-group {
+  border-bottom: 1px solid var(--line);
+}
+
+.review-group:last-child {
+  border-bottom: 0;
+}
+
+.review-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px 4px;
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+}
+
+.review-group-head .text-button {
+  min-height: 36px;
+  padding: 0 4px;
+  font-size: 13px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.review-group > .helper {
+  display: block;
+  padding: 8px 16px 14px;
+}
+
+.review-group .review-row:last-child {
+  border-bottom: 0;
+}
+
+.review-link strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+  font-weight: 600;
+}
+
+.review-total strong {
+  color: var(--accent-text);
+}
+
+/* Final action stays visibly different from ordinary navigation */
+.create-final {
+  font-size: 16px;
+  box-shadow: var(--shadow-glow);
+}
+
+.guided-actions.three {
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 640px) {
+  .guided-actions.three {
+    grid-template-columns: 1fr 1fr 1.4fr;
+  }
+}
+
+@media (max-width: 460px) {
+  .guided-step-labels .optional-tag {
+    display: none;
+  }
+}

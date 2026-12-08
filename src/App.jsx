@@ -26,6 +26,11 @@ import { getActiveLaunch, startLaunch, useActiveLaunch } from "./lib/launch";
 import { createMetadataInstruction, readMetadata } from "./lib/metadata";
 import { dataUrlToImage, markUploadUsed, metadataDropProblem, prepareMetadata, validateImage, verifyTokenMetadata } from "./lib/tokenMetadata";
 import { MAX_NAME_BYTES, MAX_SYMBOL_BYTES } from "./lib/metadataCodec";
+import SocialsStep, { SocialIcon } from "./components/SocialsStep";
+import { EMPTY_SOCIALS, SOCIAL_FIELDS, normalizeSocials } from "./lib/socialLinks";
+import { checkCreationBalance, fetchCreationCosts } from "./lib/creationCost";
+import { lamportsToSolText } from "./lib/solAmount";
+import { useSolBalance } from "./lib/useSolBalance";
 import Manage from "./pages/Manage";
 import Trending from "./pages/Trending";
 import EcosystemTools from "./pages/EcosystemTools";
@@ -56,7 +61,7 @@ const NAVIGATION = [
   { id: "help", label: "Help", icon: "?" },
 ];
 
-const STEPS = ["Details", "Authorities", "Review"];
+const STEPS = ["Details", "Socials", "Authorities", "Review"];
 
 const FAQS = [
   {
@@ -153,6 +158,13 @@ export default function App() {
   // Update authority controls on-chain metadata. Defaults to RETAIN (never revoked silently).
   const [updateAuthority, setUpdateAuthority] = useState("retain");
   const [image, setImage] = useState(null);
+  // Optional social links (step 2). Kept here so they survive Back/Continue; errors are shown after a field is left
+  // or Continue is pressed.
+  const [socials, setSocials] = useState(EMPTY_SOCIALS);
+  const [socialErrors, setSocialErrors] = useState({});
+  const [creationCosts, setCreationCosts] = useState(null);
+  const [creationCostsError, setCreationCostsError] = useState("");
+  const { lamports: walletLamports } = useSolBalance();
 
   // Set when the form was pre-filled from a trending token ("Create Similar Token").
   const [inspiration, setInspiration] = useState(null);
@@ -259,6 +271,51 @@ export default function App() {
     goToStep(2);
   }
 
+  // Socials: nothing is required, but anything typed must be a valid link before the person can move on.
+  function changeSocial(key, value) {
+    setSocials((prev) => ({ ...prev, [key]: value }));
+    setSocialErrors((prev) => (prev[key] ? { ...prev, [key]: undefined } : prev));
+  }
+  function blurSocial(key) {
+    const checked = normalizeSocials({ [key]: socials[key] });
+    setSocialErrors((prev) => ({ ...prev, [key]: checked.errors[key] }));
+  }
+  function continueFromSocials() {
+    const checked = normalizeSocials(socials);
+    setSocialErrors(checked.errors);
+    if (checked.hasErrors) {
+      notify("Fix the highlighted link, or clear it, to continue.", "error");
+      return;
+    }
+    // Store the cleaned-up form of each link (for example a missing https:// added) so the review shows what is published.
+    setSocials((prev) => ({ ...prev, ...Object.fromEntries(Object.keys(prev).map((k) => [k, checked.links[k] || ""])) }));
+    goToStep(3);
+  }
+  function skipSocials() {
+    setSocials(EMPTY_SOCIALS);
+    setSocialErrors({});
+    goToStep(3);
+  }
+
+  // Live cost of the creation transaction (account rent from the network). Read when the review opens.
+  useEffect(() => {
+    if (createStep !== 4) return undefined;
+    let cancelled = false;
+    setCreationCostsError("");
+    fetchCreationCosts(connection)
+      .then((c) => !cancelled && setCreationCosts(c))
+      .catch(() => {
+        if (!cancelled) {
+          setCreationCosts(null);
+          setCreationCostsError("Couldn't read the current network costs. Your wallet will show the exact amount before you approve.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [createStep, connection]);
+  const balanceCheck = connected ? checkCreationBalance({ balanceLamports: walletLamports, costs: creationCosts, format: lamportsToSolText }) : { ok: true };
+
   async function createToken() {
     const problem = validateDetails();
     if (problem) {
@@ -266,6 +323,16 @@ export default function App() {
       goToStep(1);
       return;
     }
+    // Same rule as the Socials step, re-applied here so no other route into this handler can send an invalid link.
+    const socialCheck = normalizeSocials(socials);
+    if (socialCheck.hasErrors) {
+      setSocialErrors(socialCheck.errors);
+      notify("One of the social links isn't valid. Fix or clear it first.", "error");
+      goToStep(2);
+      return;
+    }
+    const socialLinks = socialCheck.links;
+    const hasLinks = socialCheck.count > 0;
 
     if (!connected || !publicKey) {
       notify("Please connect your Phantom wallet first.", "error");
@@ -310,6 +377,24 @@ export default function App() {
       // Refuse to build anything if the RPC endpoint is on a different cluster than configured.
       await assertExpectedNetwork(connection);
 
+      // SOL check, redone on fresh data right before anything is built or uploaded: the wallet must cover the rent
+      // and fees of this transaction. If the live costs can't be read, the wallet and network simulation stay the guard.
+      {
+        let costs = null;
+        try {
+          costs = await fetchCreationCosts(connection);
+        } catch {
+          costs = null;
+        }
+        const freshBalance = await connection.getBalance(publicKey, "confirmed");
+        const gate = checkCreationBalance({ balanceLamports: freshBalance, costs, format: lamportsToSolText });
+        if (!gate.ok) {
+          const stop = new Error(gate.message);
+          stop.details = { preformatted: true };
+          throw stop;
+        }
+      }
+
       // Upload the logo and metadata BEFORE the transaction, so the URI is part of the same mint transaction
       // (the metadata is created together with the token and never has to be overwritten). Nothing here
       // touches the wallet. If storage fails the creation stops, unless the person chooses to continue without.
@@ -318,10 +403,10 @@ export default function App() {
       let logoUri = "";
       const skipUpload = skipUploadRef.current;
       skipUploadRef.current = false;
-      if (storageState !== "off" && !skipUpload && (image || description.trim())) {
+      if (storageState !== "off" && !skipUpload && (image || description.trim() || hasLinks)) {
         try {
           const prepared = await prepareMetadata(
-            { image, name: name.trim(), symbol, description },
+            { image, name: name.trim(), symbol, description, socials: socialLinks },
             { gateway: IPFS_GATEWAY },
             { onProgress: setCreateProgress }
           );
@@ -517,7 +602,7 @@ export default function App() {
         metadataCheck = await verifyTokenMetadata(
           {
             mint: mintKeypair.publicKey.toBase58(),
-            expected: { name: name.trim(), symbol, uri: metadataUri, image: logoUri || undefined, isMutable: updateAuthority !== "revoke" },
+            expected: { name: name.trim(), symbol, uri: metadataUri, image: logoUri || undefined, isMutable: updateAuthority !== "revoke", socials: metadataUri && hasLinks ? socialLinks : undefined },
           },
           { readMetadata: (m) => readMetadata(connection, m) }
         );
@@ -540,6 +625,9 @@ export default function App() {
         metadataUri,
         metadataCheck,
         updateRevoked: metadataAttached && updateAuthority === "revoke",
+        // Links are "published" only if the metadata file carrying them was uploaded AND attached on-chain.
+        socials: hasLinks ? socialLinks : null,
+        socialsPublished: hasLinks && Boolean(metadataUri) && metadataAttached,
         image,
         createdAt: Date.now(),
       };
@@ -593,6 +681,15 @@ export default function App() {
       }
     } else if (!token.metadataAttached) {
       notify("The token was created without on-chain metadata, so wallets won't show its name or logo.", "error");
+    }
+    if (token.socials) {
+      if (token.socialsPublished && token.metadataCheck?.state === "verified") {
+        notify("Your social links are saved in the token's metadata and were verified.", "success");
+      } else if (token.socialsPublished) {
+        notify("Your social links were uploaded with the token's metadata, but couldn't be verified yet. Check again later.", "info");
+      } else {
+        notify("Your social links were NOT published: the metadata upload wasn't used, so the token has no links.", "error");
+      }
     }
     walletTokens.refresh();
     openLiquidity(token.mint);
@@ -655,6 +752,8 @@ export default function App() {
     setFreezeAuthority("revoke");
     setUpdateAuthority("retain");
     setImage(null);
+    setSocials(EMPTY_SOCIALS);
+    setSocialErrors({});
     setInspiration(null);
     setCreatedToken(null);
     setCreateError("");
@@ -669,6 +768,8 @@ export default function App() {
     setSymbol(payload.symbol);
     setDescription(payload.description);
     setImage(payload.image);
+    setSocials(EMPTY_SOCIALS);
+    setSocialErrors({});
     setInspiration({
       name: payload.name,
       symbol: payload.symbol,
@@ -692,6 +793,8 @@ export default function App() {
     setSymbol("");
     setDescription("");
     setImage(null);
+    setSocials(EMPTY_SOCIALS);
+    setSocialErrors({});
     setInspiration(null);
   }
 
@@ -701,6 +804,8 @@ export default function App() {
   }
 
   const ticker = symbol ? `$${symbol}` : "";
+  const reviewSocials = normalizeSocials(socials);
+  const reviewLinks = SOCIAL_FIELDS.filter((f) => reviewSocials.links[f.key]);
 
   return (
     <div className="app">
@@ -811,8 +916,9 @@ export default function App() {
                 </div>
                 <div className="guided-step-labels">
                   {STEPS.map((label, index) => (
-                    <span key={label} className={createStep >= index + 1 ? "current" : ""}>
+                    <span key={label} className={createStep >= index + 1 ? "current" : ""} aria-current={createStep === index + 1 ? "step" : undefined}>
                       {label}
+                      {label === "Socials" && <em className="optional-tag">optional</em>}
                     </span>
                   ))}
                 </div>
@@ -944,7 +1050,44 @@ export default function App() {
               {createStep === 2 && (
                 <div className="guided-step">
                   <div className="section-heading">
-                    <span>02</span> Authority settings
+                    <span>02</span> Social links <em className="optional-tag">optional</em>
+                  </div>
+                  <p className="step-description">Add where people can find your project. You can skip this step.</p>
+
+                  <SocialsStep values={socials} errors={socialErrors} onChange={changeSocial} onBlurField={blurSocial} />
+
+                  <div className="notice">
+                    <span className="notice-icon">ⓘ</span>
+                    <div>
+                      <strong>How links are stored</strong>
+                      <p>
+                        Links are saved inside your token's metadata file when the token is created, and only if that
+                        upload succeeds.{" "}
+                        {updateAuthority === "revoke"
+                          ? "You chose to revoke the update authority, so the links can't be changed afterwards."
+                          : "Changing them later is only possible while you keep the update authority."}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="guided-actions three">
+                    <button className="secondary-button" type="button" onClick={() => goToStep(1)}>
+                      ← Back
+                    </button>
+                    <button className="secondary-button" type="button" onClick={skipSocials}>
+                      Skip
+                    </button>
+                    <button className="primary" type="button" onClick={continueFromSocials}>
+                      Continue <span>→</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {createStep === 3 && (
+                <div className="guided-step">
+                  <div className="section-heading">
+                    <span>03</span> Authority settings
                   </div>
                   <p className="step-description">Choose whether to keep control of minting and freezing after launch.</p>
 
@@ -1022,62 +1165,166 @@ export default function App() {
                   </div>
 
                   <div className="guided-actions">
-                    <button className="secondary-button" type="button" onClick={() => goToStep(1)}>
+                    <button className="secondary-button" type="button" onClick={() => goToStep(2)}>
                       ← Back
                     </button>
-                    <button className="primary" type="button" onClick={() => goToStep(3)}>
+                    <button className="primary" type="button" onClick={() => goToStep(4)}>
                       Review <span>→</span>
                     </button>
                   </div>
                 </div>
               )}
 
-              {createStep === 3 && (
+              {createStep === 4 && (
                 <div className="guided-step">
                   <div className="section-heading">
-                    <span>03</span> Review your launch
+                    <span>04</span> Review &amp; create
                   </div>
                   <p className="step-description">Check everything before you approve the transaction.</p>
 
                   <div className="launch-review">
-                    <div className="review-token">
-                      {image ? <img src={image} alt="" /> : <span>{symbol.slice(0, 1) || "B"}</span>}
-                      <div>
-                        <strong>
-                          {name} {ticker && `(${ticker})`}
-                        </strong>
-                        <small>{description || "No description added"}</small>
+                    <div className="review-group">
+                      <div className="review-group-head">
+                        <span>Token details</span>
+                        <button type="button" className="text-button" disabled={isCreating} onClick={() => goToStep(1)}>
+                          Edit
+                        </button>
                       </div>
-                    </div>
-                    {inspiration && (
+                      <div className="review-token">
+                        {image ? <img src={image} alt="" /> : <span>{symbol.slice(0, 1) || "B"}</span>}
+                        <div>
+                          <strong>
+                            {name} {ticker && `(${ticker})`}
+                          </strong>
+                          <small>{description || "No description added"}</small>
+                        </div>
+                      </div>
+                      {inspiration && (
+                        <div className="review-row">
+                          <span>Inspired by</span>
+                          <strong>New token, not {inspiration.name}</strong>
+                        </div>
+                      )}
                       <div className="review-row">
-                        <span>Inspired by</span>
-                        <strong>New token, not {inspiration.name}</strong>
+                        <span>Total supply</span>
+                        <strong>{Number(supply || 0).toLocaleString()}</strong>
                       </div>
-                    )}
-                    <div className="review-row">
-                      <span>Total supply</span>
-                      <strong>{Number(supply || 0).toLocaleString()}</strong>
+                      <div className="review-row">
+                        <span>Decimals</span>
+                        <strong>{decimals}</strong>
+                      </div>
+                      <div className="review-row">
+                        <span>Network</span>
+                        <strong>Solana {CLUSTER}</strong>
+                      </div>
                     </div>
-                    <div className="review-row">
-                      <span>Decimals</span>
-                      <strong>{decimals}</strong>
+
+                    <div className="review-group">
+                      <div className="review-group-head">
+                        <span>
+                          Social links <em className="optional-tag">optional</em>
+                        </span>
+                        <button type="button" className="text-button" disabled={isCreating} onClick={() => goToStep(2)}>
+                          Edit
+                        </button>
+                      </div>
+                      {reviewLinks.length === 0 ? (
+                        <div className="review-row">
+                          <span>Links</span>
+                          <strong>None added</strong>
+                        </div>
+                      ) : (
+                        <>
+                          {reviewLinks.map((field) => (
+                            <div className="review-row review-link" key={field.key}>
+                              <span>
+                                <SocialIcon name={field.key} /> {field.label}
+                              </span>
+                              <strong>{reviewSocials.links[field.key]}</strong>
+                            </div>
+                          ))}
+                          <small className="helper">
+                            {storageState === "off"
+                              ? "Metadata storage isn't available on this site, so these links will NOT be published with the token."
+                              : "Saved in the token's metadata file at creation. You'll see whether that worked right after."}
+                            {updateAuthority === "revoke" ? " They can't be changed later because the update authority is being revoked." : ""}
+                          </small>
+                        </>
+                      )}
                     </div>
-                    <div className="review-row">
-                      <span>Mint authority</span>
-                      <strong>{mintAuthority === "revoke" ? "Revoke" : "Retain"}</strong>
+
+                    <div className="review-group">
+                      <div className="review-group-head">
+                        <span>Authorities</span>
+                        <button type="button" className="text-button" disabled={isCreating} onClick={() => goToStep(3)}>
+                          Edit
+                        </button>
+                      </div>
+                      <div className="review-row">
+                        <span>Mint authority</span>
+                        <strong>{mintAuthority === "revoke" ? "Revoke" : "Retain"}</strong>
+                      </div>
+                      <div className="review-row">
+                        <span>Freeze authority</span>
+                        <strong>{freezeAuthority === "revoke" ? "Revoke" : "Retain"}</strong>
+                      </div>
+                      <div className="review-row">
+                        <span>Update authority</span>
+                        <strong>{updateAuthority === "revoke" ? "Revoke" : "Retain"}</strong>
+                      </div>
                     </div>
-                    <div className="review-row">
-                      <span>Freeze authority</span>
-                      <strong>{freezeAuthority === "revoke" ? "Revoke" : "Retain"}</strong>
+
+                    <div className="review-group">
+                      <div className="review-group-head">
+                        <span>Estimated cost to create</span>
+                      </div>
+                      {creationCosts ? (
+                        <>
+                          <div className="review-row">
+                            <span>Token (mint) account rent</span>
+                            <strong>{lamportsToSolText(creationCosts.mintRent)} SOL</strong>
+                          </div>
+                          <div className="review-row">
+                            <span>Your token account rent</span>
+                            <strong>{lamportsToSolText(creationCosts.tokenAccountRent)} SOL</strong>
+                          </div>
+                          <div className="review-row">
+                            <span>Metadata account rent</span>
+                            <strong>{lamportsToSolText(creationCosts.metadataRent)} SOL</strong>
+                          </div>
+                          <div className="review-row">
+                            <span>Network fee (2 signatures)</span>
+                            <strong>{lamportsToSolText(creationCosts.networkFee)} SOL</strong>
+                          </div>
+                          <div className="review-row review-total">
+                            <span>Estimated total</span>
+                            <strong>≈ {lamportsToSolText(creationCosts.total)} SOL</strong>
+                          </div>
+                          {connected && walletLamports !== null && (
+                            <div className="review-row">
+                              <span>Your balance</span>
+                              <strong>{lamportsToSolText(walletLamports)} SOL</strong>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <small className="helper">{creationCostsError || "Reading current network costs…"}</small>
+                      )}
+                      <small className="helper">
+                        Rent for the metadata account is only charged when metadata is attached. Your wallet may add a small priority fee. No SOL is sent to a pool or a buyer in this step.
+                      </small>
                     </div>
-                    <div className="review-row">
-                      <span>Update authority</span>
-                      <strong>{updateAuthority === "revoke" ? "Revoke" : "Retain"}</strong>
-                    </div>
-                    <div className="review-row">
-                      <span>Network</span>
-                      <strong>Solana {CLUSTER}</strong>
+                  </div>
+
+                  <div className="notice">
+                    <span className="notice-icon">ⓘ</span>
+                    <div>
+                      <strong>Trading fee and first buy come later</strong>
+                      <p>
+                        BALNEX doesn't set a trading fee or make a first buy when it creates the token. Your initial
+                        liquidity (the SOL you add to the pool) is entered in the next stage, Liquidity, with the same
+                        SOL amount checks.
+                      </p>
                     </div>
                   </div>
 
@@ -1107,7 +1354,7 @@ export default function App() {
                               createToken();
                             }}
                           >
-                            Create without a stored logo
+                            {reviewSocials.count > 0 ? "Create without a stored logo or links" : "Create without a stored logo"}
                           </button>
                         )}
                       </div>
@@ -1115,10 +1362,10 @@ export default function App() {
                   )}
 
                   <div className="guided-actions">
-                    <button className="secondary-button" type="button" disabled={isCreating} onClick={() => goToStep(2)}>
+                    <button className="secondary-button" type="button" disabled={isCreating} onClick={() => goToStep(3)}>
                       ← Back
                     </button>
-                    <button className="primary" type="button" disabled={isCreating} onClick={createToken}>
+                    <button className="primary create-final" type="button" disabled={isCreating || (connected && !balanceCheck.ok)} onClick={createToken}>
                       {isCreating ? (
                         <>
                           <span className="spinner" aria-hidden="true" /> {createProgress || "Waiting for confirmation…"}
@@ -1134,6 +1381,11 @@ export default function App() {
                       )}
                     </button>
                   </div>
+                  {connected && !balanceCheck.ok && (
+                    <small className="helper" role="status" data-testid="create-block-reason">
+                      {balanceCheck.message}
+                    </small>
+                  )}
                 </div>
               )}
             </section>
