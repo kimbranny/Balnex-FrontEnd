@@ -26,6 +26,7 @@ import { getActiveLaunch, startLaunch, useActiveLaunch } from "./lib/launch";
 import { createMetadataInstruction, readMetadata } from "./lib/metadata";
 import { dataUrlToImage, markUploadUsed, metadataDropProblem, prepareMetadata, validateImage, verifyTokenMetadata } from "./lib/tokenMetadata";
 import { MAX_NAME_BYTES, MAX_SYMBOL_BYTES } from "./lib/metadataCodec";
+import { getBuild } from "./lib/buildInfo";
 import SocialsStep, { SocialIcon } from "./components/SocialsStep";
 import { EMPTY_SOCIALS, SOCIAL_FIELDS, normalizeSocials } from "./lib/socialLinks";
 import { checkCreationBalance, fetchCreationCosts } from "./lib/creationCost";
@@ -61,6 +62,7 @@ const NAVIGATION = [
   { id: "help", label: "Help", icon: "?" },
 ];
 
+const BUILD = getBuild();
 const STEPS = ["Details", "Socials", "Authorities", "Review"];
 
 const FAQS = [
@@ -1559,6 +1561,10 @@ export default function App() {
           <button type="button" onClick={() => navigate("help")}>Help</button>
         </div>
         <small>© 2026 BALNEX. All rights reserved.</small>
+        <small className="build-id" data-testid="build-id" title={BUILD.sha || "Commit unknown"}>
+          Build {BUILD.short}
+          {BUILD.ref ? ` · ${BUILD.ref}` : ""}
+        </small>
       </footer>
     </div>
   );

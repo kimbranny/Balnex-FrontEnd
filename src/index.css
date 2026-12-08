@@ -2428,3 +2428,4 @@ button, .primary, .secondary-button { max-width: 100%; }
 .review-token strong, .review-token small, .review-row strong { overflow-wrap: anywhere; }
 .review-row strong { text-align: right; }
 @media (max-width: 359px) { .review-row { gap: 8px; padding: 12px; } .review-token { gap: 10px; padding: 12px; } }
+.footer .build-id { display: block; margin-top: 6px; color: var(--text-muted); font-size: 11px; letter-spacing: 0.3px; overflow-wrap: anywhere; opacity: 0.8; }
