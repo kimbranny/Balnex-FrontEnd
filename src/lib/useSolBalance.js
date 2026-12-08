@@ -1,70 +1,47 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { LAMPORTS_PER_SOL } from "@solana/web3.js";
+import { createBalanceStore } from "./balanceStore";
 import { friendlyError } from "./utils";
 
 // Reads the connected wallet's real SOL balance from the configured RPC.
-// Updates on account changes (websocket) and re-checks every 30s as a fallback.
+// One shared store per (RPC endpoint, wallet): every component that calls this hook uses the same reads and the same
+// websocket subscription (see balanceStore.js). Re-checks every 30s as a fallback; `refresh` is the manual Retry.
+const stores = new Map();
+const EMPTY = { lamports: null, status: "idle", error: "" };
+const noopSubscribe = () => () => {};
+
+function storeFor(connection, publicKey) {
+  const key = `${connection.rpcEndpoint || "rpc"}|${publicKey.toBase58()}`;
+  let entry = stores.get(key);
+  if (!entry) {
+    entry = createBalanceStore({
+      read: () => connection.getBalance(publicKey, "confirmed"),
+      watch: (onLamports) => {
+        const id = connection.onAccountChange(publicKey, (info) => onLamports(info.lamports), "confirmed");
+        return () => connection.removeAccountChangeListener(id).catch(() => {});
+      },
+      describeError: friendlyError,
+    });
+    stores.set(key, entry);
+  }
+  return entry;
+}
+
 export function useSolBalance() {
   const { connection } = useConnection();
   const { publicKey } = useWallet();
-  const [lamports, setLamports] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const store = useMemo(() => (publicKey ? storeFor(connection, publicKey) : null), [connection, publicKey]);
 
-  const refresh = useCallback(async () => {
-    if (!publicKey) {
-      setLamports(null);
-      setError("");
-      return;
-    }
-
-    setLoading(true);
-    try {
-      setLamports(await connection.getBalance(publicKey, "confirmed"));
-      setError("");
-    } catch (err) {
-      console.error("Balance fetch error:", err);
-      setError(friendlyError(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [connection, publicKey]);
-
-  useEffect(() => {
-    refresh();
-    if (!publicKey) return undefined;
-
-    let subscriptionId;
-    try {
-      subscriptionId = connection.onAccountChange(
-        publicKey,
-        (info) => {
-          setLamports(info.lamports);
-          setError("");
-        },
-        "confirmed"
-      );
-    } catch (err) {
-      // Some RPC endpoints don't allow websockets; polling below still works.
-      console.warn("Balance subscription unavailable:", err);
-    }
-
-    const timer = setInterval(refresh, 30000);
-
-    return () => {
-      clearInterval(timer);
-      if (subscriptionId !== undefined) {
-        connection.removeAccountChangeListener(subscriptionId).catch(() => {});
-      }
-    };
-  }, [connection, publicKey, refresh]);
+  const state = useSyncExternalStore(store ? store.subscribe : noopSubscribe, store ? store.getState : () => EMPTY, () => EMPTY);
+  const refresh = useCallback(() => (store ? store.refresh() : Promise.resolve(EMPTY)), [store]);
 
   return {
-    lamports, // exact integer lamports (null until read); use this, not `sol`, for validation
-    sol: lamports === null ? null : lamports / LAMPORTS_PER_SOL,
-    loading,
-    error,
+    lamports: state.lamports, // exact integer lamports; null = unknown (never treat as enough). Use this, not `sol`, for validation
+    sol: state.lamports === null ? null : state.lamports / LAMPORTS_PER_SOL,
+    loading: state.status === "loading",
+    error: state.error,
+    status: state.status,
     refresh,
   };
 }

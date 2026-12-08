@@ -63,7 +63,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   const { publicKey, connected, wallet, signAllTransactions, signTransaction, sendTransaction } = useWallet();
   const { open: openConnect } = useConnectSheet();
   const notify = useToast();
-  const { lamports: walletLamports } = useSolBalance();
+  const { lamports: walletLamports, error: balanceError, loading: balanceLoading, refresh: retryBalance } = useSolBalance();
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -568,8 +568,16 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       } catch (err) {
         throw new StageError("prepare", err.message, { submitted: false });
       }
-      if (BigInt(active.cost.balance) < BigInt(Math.ceil(active.cost.total)) + BUFFER_LAMPORTS) {
-        const short = BigInt(Math.ceil(active.cost.total)) + BUFFER_LAMPORTS - BigInt(active.cost.balance);
+      // The balance is read again right now, immediately before the wallet is asked to sign. An unreadable balance is
+      // never treated as enough: the attempt stops and nothing is sent.
+      let liveBalance;
+      try {
+        liveBalance = await connection.getBalance(publicKey, "confirmed");
+      } catch (err) {
+        throw new StageError("prepare", `Couldn't read your SOL balance right before signing (${err?.message || err}). Nothing was sent. Try again.`, { submitted: false, cause: err });
+      }
+      if (BigInt(liveBalance) < BigInt(Math.ceil(active.cost.total)) + BUFFER_LAMPORTS) {
+        const short = BigInt(Math.ceil(active.cost.total)) + BUFFER_LAMPORTS - BigInt(liveBalance);
         throw new StageError("prepare", `You need about ${sol(short)} more SOL to cover this pool.`, { submitted: false });
       }
 
@@ -1009,8 +1017,13 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                   </button>
                   {poolBlock && !busy && (
                     <small className="helper" role="status" data-testid="pool-block-reason">
-                      {poolBlock}
+                      {solCheck.kind === "balance_unknown" && balanceError ? `Couldn't read your SOL balance: ${balanceError}` : poolBlock}
                     </small>
+                  )}
+                  {solCheck.kind === "balance_unknown" && balanceError && !busy && (
+                    <button className="secondary-button compact" type="button" data-testid="balance-retry" disabled={balanceLoading} onClick={retryBalance}>
+                      {balanceLoading ? "Retrying…" : "Retry balance"}
+                    </button>
                   )}
                 </>
               )}

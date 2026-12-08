@@ -94,7 +94,7 @@ t.ok("Create Pool: the handler refuses on its own (not only the button)", /async
 t.ok("Create Pool: the builder re-parses with the shared validator before building", /const solParsed = parseSolAmount\(solAmount\);\s*if \(!solParsed\.ok\) throw new StageError/.test(pool) && !/toRawUnits\(solAmount/.test(pool));
 t.ok("Create Pool: validated again right before the wallet is asked to sign", /assertPositiveLamports\(active\.solRaw, "SOL amount"\)/.test(pool));
 t.ok("Create Pool: Confirm is disabled when the balance can't cover the total", /disabled=\{busy \|\| BigInt\(plan\.cost\.balance\) < BigInt\(Math\.ceil\(plan\.cost\.total\)\) \+ BUFFER_LAMPORTS\} onClick=\{handleConfirmPool\}/.test(pool));
-t.ok("Create Pool: uses the exact-lamport balance, not the float SOL figure", /const \{ lamports: walletLamports \} = useSolBalance\(\)/.test(pool));
+t.ok("Create Pool: uses the exact-lamport balance, not the float SOL figure", /const \{ lamports: walletLamports[^}]*\} = useSolBalance\(\)/.test(pool) && !/\bsol: walletSol\b/.test(pool));
 t.ok("Add Liquidity: the review button depends on a valid estimate (parsed amount + validateAdd)", /const canReview = Boolean\(estimate\?\.pair\) && !blockedMessage/.test(add));
 t.ok("Add Liquidity: the review handler re-parses the amount itself", /const reparsed = typed \? parseAmount\(amountText, typed\.decimals\) : null;\s*if \(!reparsed\?\.ok\)/.test(add) && /inputRaw: reparsed\.raw/.test(add));
 t.ok("Add Liquidity: the approve handler re-validates before signing", /const recheck = validateAdd\(/.test(add));

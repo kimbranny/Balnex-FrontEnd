@@ -166,7 +166,7 @@ export default function App() {
   const [socialErrors, setSocialErrors] = useState({});
   const [creationCosts, setCreationCosts] = useState(null);
   const [creationCostsError, setCreationCostsError] = useState("");
-  const { lamports: walletLamports } = useSolBalance();
+  const { lamports: walletLamports, error: balanceError, loading: balanceLoading, refresh: retryBalance } = useSolBalance();
 
   // Set when the form was pre-filled from a trending token ("Create Similar Token").
   const [inspiration, setInspiration] = useState(null);
@@ -1385,8 +1385,13 @@ export default function App() {
                   </div>
                   {connected && !balanceCheck.ok && (
                     <small className="helper" role="status" data-testid="create-block-reason">
-                      {balanceCheck.message}
+                      {balanceCheck.kind === "balance_unknown" && balanceError ? `Couldn't read your SOL balance: ${balanceError}` : balanceCheck.message}
                     </small>
+                  )}
+                  {connected && balanceCheck.kind === "balance_unknown" && balanceError && (
+                    <button className="secondary-button compact" type="button" data-testid="balance-retry" disabled={balanceLoading} onClick={retryBalance}>
+                      {balanceLoading ? "Retrying…" : "Retry balance"}
+                    </button>
                   )}
                 </div>
               )}
