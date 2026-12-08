@@ -6,6 +6,7 @@ import { describeTransaction } from "../lib/txDiagnostics";
 import { describeWalletRoute } from "../lib/walletRoute";
 import { dependencies as declaredDeps } from "../../package.json";
 import { runWalletSelfTest } from "../lib/walletSelfTest";
+import { runBudgetSelfTest } from "../lib/budgetSelfTest";
 import { poolBuildsLegacyByDefault } from "../lib/poolBuildMode";
 import { useToast } from "../components/Toast";
 import { CLUSTER, WSOL_MINT } from "../config";
@@ -71,6 +72,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   const [diag, setDiag] = useState(null);
   const [selfTest, setSelfTest] = useState(null);
   const [selfTestBusy, setSelfTestBusy] = useState(false);
+  const [budgetTest, setBudgetTest] = useState(null);
+  const [budgetTestBusy, setBudgetTestBusy] = useState(false);
   const [stage, setStage] = useState("");
   const [plan, setPlan] = useState(null);
   // Chosen by the user after a failure; never switched automatically.
@@ -318,6 +321,18 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       setSelfTest(await runWalletSelfTest({ connection, publicKey, signTransaction, cluster: CLUSTER, lookupTable }));
     } finally {
       setSelfTestBusy(false);
+    }
+  }
+
+  // Signs (never sends) three harmless self-transfers to see whether this wallet adds a priority fee. Devnet only.
+  async function handleBudgetSelfTest() {
+    if (budgetTestBusy) return;
+    setBudgetTestBusy(true);
+    setBudgetTest(null);
+    try {
+      setBudgetTest(await runBudgetSelfTest({ connection, publicKey, signTransaction, cluster: CLUSTER }));
+    } finally {
+      setBudgetTestBusy(false);
     }
   }
 
@@ -1061,6 +1076,30 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
               </>
             ) : (
               <p><strong>Test didn't run:</strong> {selfTest.reason} Nothing was asked of your wallet.</p>
+            )}
+          </div>
+        )}
+      </details>
+
+      <details className="diagnostics">
+        <summary>Priority-fee signing test (diagnostic, sends nothing, Devnet only)</summary>
+        <p className="muted">
+          Asks your wallet to sign three harmless 1-lamport self-transfers: compute limit only, explicit price 0 + limit, and explicit price 1 + limit. It then
+          compares what the wallet returned with what was prepared, to show whether the wallet adds its own priority fee. Signing only: nothing is broadcast.
+          You will see three wallet prompts; approve each to finish the test.
+        </p>
+        <button type="button" className="secondary-button compact" disabled={budgetTestBusy || busy || CLUSTER !== "devnet"} onClick={handleBudgetSelfTest}>
+          {budgetTestBusy ? "Waiting for your wallet…" : "Run priority-fee signing test"}
+        </button>
+        {budgetTest && (
+          <div role="status">
+            {budgetTest.ok ? (
+              <>
+                <p><strong>{budgetTest.summary}</strong></p>
+                <Diagnostics data={budgetTest} />
+              </>
+            ) : (
+              <p><strong>Test didn't run:</strong> {budgetTest.reason} Nothing was asked of your wallet.</p>
             )}
           </div>
         )}
