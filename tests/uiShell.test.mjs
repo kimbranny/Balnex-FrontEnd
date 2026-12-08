@@ -15,4 +15,6 @@ t.ok("selected tab is a pill with an accent indicator", /\.nav-item \{[^}]*borde
 t.ok("navigation still renders every item with its own handler (nothing removed)", /NAVIGATION\.map\(\(item\) => \(\s*<button[\s\S]*?onClick=\{\(\) => navigate\(item\.id\)\}/.test(app) && /<ToolsMenuGroup route=\{route\} onNavigate=\{navigate\} \/>/.test(app));
 t.ok("the drawer still closes via backdrop and Escape (handlers untouched)", /setMenuOpen\(false\)/.test(app) && /event\.key === "Escape"/.test(app));
 t.ok("no horizontal overflow guards: wrapped long values, wrapped pre", /overflow-wrap: anywhere/.test(css) && /white-space: pre-wrap/.test(css));
+t.ok("no hard minimum page width (a 320px min-width clipped the header on narrower screens)", !/body \{[^}]*min-width\s*:/.test(css) && !/html \{[^}]*min-width\s*:/.test(css));
+t.ok("narrow-phone rules exist: header, wallet button and review rows shrink instead of overflowing", /@media \(max-width: 359px\)[\s\S]*?\.navbar \{ padding: 0 10px/.test(css) && /\.wallet > span:last-child \{[^}]*text-overflow: ellipsis/.test(css) && /\.review-row > \* \{ min-width: 0; \}/.test(css));
 process.exit(t.done("uiShell") ? 1 : 0);

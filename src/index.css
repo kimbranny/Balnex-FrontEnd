@@ -65,7 +65,6 @@ html {
 
 body {
   margin: 0;
-  min-width: 320px;
   min-height: 100vh;
   background:
     radial-gradient(900px 480px at 85% -10%, rgba(81, 71, 184, 0.30), transparent 60%),
@@ -2404,3 +2403,28 @@ pre {
     display: none;
   }
 }
+
+/* ===== Narrow-phone layout (below 360px). No body min-width: the layout itself shrinks, nothing is clipped. ===== */
+.nav-left, .nav-right { min-width: 0; }
+.nav-right { flex: 0 1 auto; }
+.wallet-wrap { min-width: 0; max-width: 100%; }
+.wallet { max-width: 100%; min-width: 0; }
+.wallet > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 359px) {
+  .navbar { padding: 0 10px; gap: 6px; }
+  .nav-left, .nav-right { gap: 6px; }
+  .brand { font-size: 18px; letter-spacing: 1px; }
+  .wallet { padding: 0 10px; font-size: 12px; }
+}
+@media (max-width: 259px) {
+  .brand { font-size: 15px; letter-spacing: 0.5px; }
+  .menu-toggle { width: 40px; height: 40px; }
+}
+/* Buttons, cards and step labels may wrap or shrink instead of pushing the page wider. */
+button, .primary, .secondary-button { max-width: 100%; }
+.primary, .secondary-button { overflow-wrap: anywhere; }
+.tool-card, .tool-card-body, .guided-step-labels > *, .step-labels > * { min-width: 0; }
+.review-token > div, .review-row > * { min-width: 0; }
+.review-token strong, .review-token small, .review-row strong { overflow-wrap: anywhere; }
+.review-row strong { text-align: right; }
+@media (max-width: 359px) { .review-row { gap: 8px; padding: 12px; } .review-token { gap: 10px; padding: 12px; } }
