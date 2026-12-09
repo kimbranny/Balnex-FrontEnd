@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { useConnectSheet } from "../components/WalletSheet";
-import { PublicKey } from "@solana/web3.js";
+import { PublicKey, Transaction } from "@solana/web3.js";
 import { describeTransaction } from "../lib/txDiagnostics";
 import { describeWalletRoute } from "../lib/walletRoute";
 import { dependencies as declaredDeps } from "../../package.json";
@@ -39,6 +39,7 @@ import {
   inspectTransaction,
   describeFee,
   estimateNetworkFee,
+  signOnlyVerify,
   signSendConfirm,
   simulateWithCost,
   toFailure,
@@ -74,8 +75,13 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   const [selfTestBusy, setSelfTestBusy] = useState(false);
   const [budgetTest, setBudgetTest] = useState(null);
   const [budgetTestBusy, setBudgetTestBusy] = useState(false);
+  const [signOnlyResult, setSignOnlyResult] = useState(null);
   const [stage, setStage] = useState("");
   const [plan, setPlan] = useState(null);
+  // A sign-only result belongs to the plan it was run on.
+  useEffect(() => {
+    setSignOnlyResult(null);
+  }, [plan?.builtAt]);
   // Chosen by the user after a failure; never switched automatically.
   const [signMethod, setSignMethod] = useState("sign");
 
@@ -552,6 +558,46 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   else if (!tokenCheck.ok) poolBlock = tokenCheck.kind === "empty" ? "Enter a token amount to continue." : tokenCheck.error;
   else if (tokenCheck.raw > selected.raw) poolBlock = "You don't hold that many tokens.";
 
+  // DIAGNOSTIC: asks the wallet to sign (never send) a COPY of the reviewed pool transaction and verifies what comes back.
+  // Uses only signOnlyVerify, which cannot broadcast. Create Pool, the plan, the lifecycle lock and saved records are untouched.
+  async function handleSignOnlyPool() {
+    if (!plan || busy || poolBusyRef.current) return;
+    if (!publicKey || plan.owner !== owner) {
+      setPlan(null);
+      return;
+    }
+    poolBusyRef.current = true;
+    setBusy(true);
+    setSignOnlyResult(null);
+    try {
+      if (!plan.budget || !plan.legacy || CLUSTER !== "devnet") {
+        setSignOnlyResult({ mode: "sign-only", ok: false, broadcastAttempted: false, failure: { kind: "not-available", message: "Only the Devnet legacy pool transaction with BALNEX's compute budget can be checked this way." } });
+        return;
+      }
+      await assertExpectedNetwork(connection);
+      // A copy: the reviewed transaction itself is never given to the wallet by this diagnostic.
+      const copy = Transaction.from(Buffer.from(plan.prepared.built.transaction.serialize({ requireAllSignatures: false, verifySignatures: false })));
+      const report = await signOnlyVerify({
+        connection,
+        transaction: copy,
+        signTransaction,
+        expectedBudget: { units: plan.budget.units, microLamports: plan.budget.microLamports },
+        reviewedFeeLamports: plan.cost.networkFee,
+        maxFeeLamports: MAX_NETWORK_FEE_LAMPORTS,
+        refreshBlockhash: true,
+        onStage: (name) => setStage(name === "signing" ? "Waiting for your wallet to sign (nothing will be sent)…" : ""),
+      });
+      report.walletRoute = describeWalletRoute(wallet, { feePayer: publicKey.toBase58() });
+      setSignOnlyResult(report);
+    } catch (err) {
+      setSignOnlyResult({ mode: "sign-only", ok: false, broadcastAttempted: false, failure: { kind: "error", message: err?.message || String(err) } });
+    } finally {
+      poolBusyRef.current = false;
+      setBusy(false);
+      setStage("");
+    }
+  }
+
   // Step 2: user confirmed the cost. Sign, send, confirm, verify.
   async function handleConfirmPool() {
     if (!plan || busy || poolBusyRef.current) return;
@@ -1016,6 +1062,31 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                       {busy ? stage || "Working…" : "Confirm and open wallet"}
                     </button>
                   </div>
+                  {CLUSTER === "devnet" && plan.budget && plan.legacy && (
+                    <div className="diagnostics-inline">
+                      <button className="secondary-button compact" type="button" disabled={busy} onClick={handleSignOnlyPool}>
+                        Diagnostic: sign this pool transaction (sign only, never sent)
+                      </button>
+                      <p className="helper">Asks your wallet to sign a copy of the transaction above and checks what comes back. Nothing is sent and no pool is created.</p>
+                      {signOnlyResult && (
+                        <div role="status">
+                          <p>
+                            <strong>{signOnlyResult.ok ? "Signed and verified. Nothing was sent." : `Not accepted: ${signOnlyResult.failure?.message || "unknown reason"}`}</strong>
+                          </p>
+                          <ul className="helper">
+                            <li>Wallet signed: {signOnlyResult.phantomSigned ? "yes" : "no"}</li>
+                            <li>Message byte-for-byte identical: {signOnlyResult.messageByteIdentical == null ? "n/a" : signOnlyResult.messageByteIdentical ? "yes" : "NO"}</li>
+                            <li>Instructions, original / signed: {signOnlyResult.originalInstructionCount ?? "n/a"} / {signOnlyResult.signedInstructionCount ?? "n/a"}</li>
+                            <li>Network fee, expected / actual: {signOnlyResult.expectedFeeLamports ?? "n/a"} / {signOnlyResult.actualFeeLamports ?? "n/a"} lamports</li>
+                            <li>Fee ceiling ({signOnlyResult.feeCeilingLamports ?? MAX_NETWORK_FEE_LAMPORTS}) before / after signing: {String(signOnlyResult.feeCeilingPassedBeforeSigning ?? "n/a")} / {String(signOnlyResult.feeCeilingPassedAfterSigning ?? "n/a")}</li>
+                            <li>Valid signature returned: {signOnlyResult.validSignatureReturned == null ? "n/a" : signOnlyResult.validSignatureReturned ? "yes" : "NO"}</li>
+                            <li>Broadcast attempted: NO</li>
+                          </ul>
+                          <Diagnostics data={signOnlyResult} />
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <>

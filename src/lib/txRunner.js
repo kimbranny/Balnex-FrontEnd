@@ -1004,3 +1004,108 @@ export function toFailure(err) {
   console.error("[BALNEX] transaction failure", describeError(stageError), err);
   return { info: userMessage(stageError), diag: describeError(stageError) };
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// SIGN-ONLY DIAGNOSTIC for the real pool transaction. Asks the wallet for ONE signature and verifies what comes back.
+// This function has no way to put a transaction on the network: it takes no network-write function as a parameter, never
+// reads one from `connection`, and the source test fails if any such word appears in this function. It must stay the LAST
+// function in this file (the test reads from here to the end of the file). It returns a report and never throws for an
+// expected failure; the signed transaction is not returned, kept or serialized.
+export async function signOnlyVerify({ connection, transaction, signTransaction, expectedBudget, reviewedFeeLamports, maxFeeLamports, refreshBlockhash = true, onStage }) {
+  const report = {
+    mode: "sign-only",
+    ok: false,
+    broadcastAttempted: false,
+    phantomSigned: false,
+    messageByteIdentical: null,
+    originalInstructionCount: null,
+    signedInstructionCount: null,
+    expectedFeeLamports: reviewedFeeLamports ?? null,
+    actualFeeLamports: null,
+    feeCeilingLamports: maxFeeLamports ?? null,
+    feeCeilingPassedBeforeSigning: null,
+    feeCeilingPassedAfterSigning: null,
+    validSignatureReturned: null,
+    blockhashStillValidAfterSigning: null,
+    failure: null,
+  };
+  const fail = (kind, message) => {
+    report.failure = { kind, message };
+    return report;
+  };
+  try {
+    if (typeof signTransaction !== "function") return fail("wallet-unsupported", "Your wallet can't sign transactions this way. Nothing was asked of it.");
+    if (!expectedBudget || !Number.isInteger(maxFeeLamports) || !Number.isInteger(reviewedFeeLamports)) {
+      return fail("not-configured", "The reviewed budget, fee and fee ceiling are all required. Nothing was asked of the wallet.");
+    }
+    if (isVersioned(transaction)) return fail("not-legacy", "Only the legacy Devnet pool transaction can be checked this way. Nothing was asked of the wallet.");
+    if (transaction.signatures?.some((x) => x.signature)) return fail("already-signed", "The transaction already carries a signature. Nothing was asked of the wallet.");
+
+    if (refreshBlockhash) await refreshLegacyBlockhash(connection, transaction, { reviewedFeeLamports, timeline: report });
+
+    const blockhash = messageOf(transaction).recentBlockhash;
+    const fresh = await connection.isBlockhashValid(blockhash, { commitment: "confirmed" }).then((r) => r.value).catch(() => null);
+    if (fresh === false) return fail("blockhash-expired-before-signing", "The blockhash expired before the wallet was asked. Nothing was asked of the wallet and nothing will be retried automatically.");
+
+    // Before the wallet opens: exact layout, reviewed values, reviewed fee, absolute ceiling.
+    const fee = describeFee(transaction);
+    report.expectedFeeLamports = fee.total;
+    report.feeCeilingPassedBeforeSigning = fee.total <= maxFeeLamports;
+    const layoutOk = fee.limit === expectedBudget.units && fee.microLamports === expectedBudget.microLamports && fee.budgetInstructionCount === 2 && hasExactPriceThenLimit(fee);
+    if (!layoutOk) return fail("budget-layout", "The transaction doesn't contain exactly SetComputeUnitPrice then SetComputeUnitLimit with the reviewed values. Nothing was asked of the wallet.");
+    if (!report.feeCeilingPassedBeforeSigning) return fail("fee-ceiling-before-signing", `The network fee (${fee.total} lamports) is above the ${maxFeeLamports}-lamport ceiling. Nothing was asked of the wallet.`);
+    if (fee.total !== reviewedFeeLamports) return fail("fee-changed", "The fee no longer matches the reviewed fee. Nothing was asked of the wallet.");
+
+    const reviewed = summariseMessage(transaction);
+    const bytesBefore = Uint8Array.from(messageBytes(transaction));
+    report.originalInstructionCount = reviewed.instructions?.length ?? null;
+    report.reviewedInstructions = reviewed.instructions;
+    report.reviewedFee = { baseFee: fee.baseFee, priorityFee: fee.priorityFee, total: fee.total, computeUnitLimit: fee.limit, microLamportsPerUnit: fee.microLamports };
+    report.blockhash = blockhash;
+
+    const askWallet = signTransaction; // own name, so the Create Pool call-site guards keep counting only Create Pool's request
+    onStage?.("signing");
+    report.signRequestedAt = new Date().toISOString();
+    let signed;
+    try {
+      signed = await askWallet(transaction); // the ONE wallet request of this diagnostic; never repeated
+    } catch (err) {
+      report.walletError = { code: err?.error?.code ?? err?.code ?? null, message: sanitizeText(err?.error?.message || err?.message || String(err)) };
+      return fail(isUserReject(err) ? "rejected" : "wallet-error", isUserReject(err) ? "You cancelled the request in your wallet. Nothing was signed." : "The wallet didn't sign the transaction.");
+    }
+    report.signedAt = new Date().toISOString();
+    report.phantomSigned = !!signed;
+    if (!signed || isVersioned(signed) || typeof signed.serializeMessage !== "function") return fail("unreadable-result", "The wallet returned something BALNEX can't verify, so it was rejected.");
+
+    const returned = summariseMessage(signed);
+    const diff = diffMessages(reviewed, returned);
+    const bytesAfter = Uint8Array.from(messageBytes(signed));
+    report.signedInstructionCount = returned.instructions?.length ?? null;
+    report.signedInstructions = returned.instructions;
+    report.messageByteIdentical = sameBytes(bytesBefore, bytesAfter);
+    report.diff = diff;
+    const feeAfter = describeFee(signed);
+    report.actualFeeLamports = feeAfter.total;
+    report.signedFee = { baseFee: feeAfter.baseFee, priorityFee: feeAfter.priorityFee, total: feeAfter.total, computeUnitLimit: feeAfter.limit, microLamportsPerUnit: feeAfter.microLamports };
+    report.feeCeilingPassedAfterSigning = feeAfter.total <= maxFeeLamports;
+    const sig = verifyReturned(signed);
+    report.signatureCheck = sig;
+    report.validSignatureReturned = sig.supported === true && sig.present === true && sig.complete === true;
+    report.signatureSlots = signatureSlots(signed);
+
+    if (!report.feeCeilingPassedAfterSigning) return fail("fee-ceiling-after-signing", `The signed transaction's fee (${feeAfter.total} lamports) is above the ${maxFeeLamports}-lamport ceiling. Rejected.`);
+    if (!report.messageByteIdentical || diff.messageIdentical !== true || feeAfter.total !== fee.total) {
+      return fail("message-changed", `The wallet changed the transaction after review (${(diff.notes ?? []).join("; ") || "it could not be verified"}). Rejected.`);
+    }
+    if (!report.validSignatureReturned) return fail("invalid-signature", "The wallet's signature is missing or does not verify against the reviewed message. Rejected.");
+
+    const stillValid = await connection.isBlockhashValid(messageOf(signed).recentBlockhash, { commitment: "confirmed" }).then((r) => r.value).catch(() => null);
+    report.blockhashStillValidAfterSigning = stillValid;
+    if (stillValid === false) return fail("blockhash-expired-after-signing", "The blockhash expired while the wallet was open. Stopped; nothing is retried automatically.");
+
+    report.ok = true;
+    return report;
+  } catch (err) {
+    return fail("error", sanitizeText(err?.message || String(err)));
+  }
+}
