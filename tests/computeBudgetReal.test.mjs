@@ -35,11 +35,11 @@ t.ok("the installed SDK is exactly the pinned 0.2.87-alpha", pinned === "0.2.87-
 const same = (a, b) => a.programId.equals(b.programId) && a.keys.length === 0 && b.keys.length === 0 && Buffer.compare(Buffer.from(a.data), Buffer.from(b.data)) === 0;
 for (const [units, micro] of [[250600, 0], [250600, 1500], [1400000, 100000]]) {
   const sdkIx = SDK.addComputeBudget({ units, microLamports: micro }).instructions;
-  const mine = C.budgetInstructionSpecs({ units, microLamports: micro }).map((s) => new TransactionInstruction({ programId: new PublicKey(s.programId), keys: [], data: Buffer.from(s.data) }));
+  const mine = C.budgetInstructionSpecs({ units, microLamports: micro, explicitPrice: micro > 0 }).map((s) => new TransactionInstruction({ programId: new PublicKey(s.programId), keys: [], data: Buffer.from(s.data) }));
   t.ok(`SDK computeBudgetConfig {units:${units}, microLamports:${micro}} == BALNEX instructions (count, order, program, data bytes)`, sdkIx.length === mine.length && sdkIx.every((x, i) => same(x, mine[i])));
 }
 t.ok("SDK: microLamports 0 yields only the limit instruction (no price instruction)", SDK.addComputeBudget({ units: 1000, microLamports: 0 }).instructions.length === 1);
-t.ok("web3.js ComputeBudgetProgram.setComputeUnitLimit / setComputeUnitPrice produce the same bytes", same(ComputeBudgetProgram.setComputeUnitLimit({ units: 250600 }), new TransactionInstruction({ programId: ComputeBudgetProgram.programId, keys: [], data: Buffer.from(C.budgetInstructionSpecs({ units: 250600, microLamports: 0 })[0].data) })) && same(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1500 }), new TransactionInstruction({ programId: ComputeBudgetProgram.programId, keys: [], data: Buffer.from(C.budgetInstructionSpecs({ units: 1, microLamports: 1500 })[0].data) })));
+t.ok("web3.js ComputeBudgetProgram.setComputeUnitLimit / setComputeUnitPrice produce the same bytes", same(ComputeBudgetProgram.setComputeUnitLimit({ units: 250600 }), new TransactionInstruction({ programId: ComputeBudgetProgram.programId, keys: [], data: Buffer.from(C.budgetInstructionSpecs({ units: 250600, microLamports: 0, explicitPrice: false })[0].data) })) && same(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1500 }), new TransactionInstruction({ programId: ComputeBudgetProgram.programId, keys: [], data: Buffer.from(C.budgetInstructionSpecs({ units: 1, microLamports: 1500 })[0].data) })));
 
 // 3. a pool-shaped legacy transaction (same account/size profile as the real 909-byte Create Pool transaction)
 const kp = Keypair.generate();

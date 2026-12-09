@@ -159,7 +159,7 @@ async function runVariant({ connection, publicKey, signTransaction, variant }) {
 
 // Real web3 construction (legacy message): [SetComputeUnitPrice,] SetComputeUnitLimit, System transfer 1 lamport to self.
 function buildTestTransaction({ publicKey, blockhash, variant }) {
-  const specs = budgetInstructionSpecs({ units: TEST_LIMIT_UNITS, microLamports: 0 }); // [limit]
+  const specs = budgetInstructionSpecs({ units: TEST_LIMIT_UNITS, microLamports: 0, explicitPrice: false }); // [limit]
   const limit = specs[specs.length - 1];
   const list = [];
   if (variant.price !== null) {

@@ -26,7 +26,7 @@ import { deletePoolRecord, loadPoolRecords, markPoolRecord, savePoolRecord, veri
 import { assertExpectedNetwork, clusterLabel } from "../lib/network";
 import { buildSubmittedRecord, isRecoveryRecord, mayRebuildAfter } from "../lib/poolRecovery";
 import { applyComputeBudget, loadRaydium, prepareCreatePool, readLpAccounts, readMint } from "../lib/raydium";
-import { MARGIN_PERCENT, PRIORITY_MICROLAMPORTS, costBreakdown, limitFromSimulation } from "../lib/computeBudget";
+import { MARGIN_PERCENT, MAX_NETWORK_FEE_LAMPORTS, PRIORITY_MICROLAMPORTS, costBreakdown, limitFromSimulation } from "../lib/computeBudget";
 import {
   canUnlockLaunch,
   getRemoveAttemptToShow,
@@ -456,6 +456,9 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
         extra: { local, rpcFee: networkFee },
       });
     }
+    if (budget && networkFee > MAX_NETWORK_FEE_LAMPORTS) {
+      throw new StageError("prepare", `The network fee (${networkFee} lamports) is above BALNEX's ${MAX_NETWORK_FEE_LAMPORTS}-lamport safety ceiling. Nothing was signed or sent.`, { submitted: false, feeCapExceeded: true });
+    }
     const split = local && local.total === networkFee ? local : null;
 
     const deposit = Number(solRaw);
@@ -633,6 +636,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
           // Strict check (only with BALNEX's own compute budget): the wallet must sign exactly what was reviewed.
           enforceIntegrity: !!active.budget,
           expectedBudget: active.budget ? { units: active.budget.units, microLamports: active.budget.microLamports } : null,
+          maxFeeLamports: active.budget ? MAX_NETWORK_FEE_LAMPORTS : null,
           // Saved the moment the wallet-signed transaction is submitted, BEFORE confirmation and
           // verification, so a timeout or failed lookup can never make a possibly-landed pool
           // unrecoverable. It is marked as an unverified recovery record until the chain confirms it.

@@ -23,7 +23,9 @@ t.ok("margin is 25%", C.MARGIN_PERCENT === 25);
 
 // ---- instruction encoding (ComputeBudget program layouts) ----
 { const s = C.budgetInstructionSpecs({ units: 250600, microLamports: 0 });
-  t.ok("price 0 adds NO price instruction, only the limit (same as the pinned SDK)", s.length === 1 && s[0].kind === "limit" && s[0].programId === CBID && [...s[0].data].join() === le32(250600).join()); }
+  t.ok("price 0 is ADDED EXPLICITLY: exactly [price(0), limit], in that order", s.length === 2 && s[0].kind === "price" && s[1].kind === "limit" && s[0].programId === CBID && s[1].programId === CBID && [...s[0].data].join() === le64(0).join() && [...s[1].data].join() === le32(250600).join());
+  const only = C.budgetInstructionSpecs({ units: 250600, microLamports: 0, explicitPrice: false });
+  t.ok("limit-only is available only by explicitPrice:false (the diagnostic's variant A)", only.length === 1 && only[0].kind === "limit"); }
 { const s = C.budgetInstructionSpecs({ units: 250600, microLamports: 1500 });
   t.ok("price > 0: price first, then limit (SDK order); little-endian data", s.length === 2 && s[0].kind === "price" && [...s[0].data].join() === le64(1500).join() && s[1].kind === "limit"); }
 t.ok("invalid limit / price rejected", [{ units: 0 }, { units: 1.5 }, { units: 2_000_000 }, { units: 10, microLamports: -1 }, { units: 10, microLamports: 1.2 }].every((o) => { try { C.budgetInstructionSpecs(o); return false; } catch { return true; } }));
@@ -52,7 +54,8 @@ const msg = (list, sigs = 1) => ({ header: { numRequiredSignatures: sigs }, stat
 // ---- strict integrity through signSendConfirm ----
 const key = (n) => ({ toBase58: () => n });
 const KEYS = ["PAYER", "A", "PROG1", CBID];
-const REVIEWED = [{ p: 3, d: le32(250600) }, { p: 2, d: [1, 2, 3] }];
+// BALNEX's pool transaction: explicit SetComputeUnitPrice(0) at index 0, SetComputeUnitLimit at index 1, then the pool instruction.
+const REVIEWED = [{ p: 3, d: le64(0) }, { p: 3, d: le32(250600) }, { p: 2, d: [1, 2, 3] }];
 const fakeTx = (o = {}) => {
   const keys = (o.keys || KEYS).map(key);
   const list = o.ixs || REVIEWED;
@@ -65,26 +68,26 @@ const fakeTx = (o = {}) => {
 const conn = (sent) => ({ rpcEndpoint: "https://api.devnet.solana.com", isBlockhashValid: async () => ({ value: true }), getBlockHeight: async () => 100,
   sendRawTransaction: async (b) => { sent.push(1); return "SIG"; }, getSignatureStatuses: async () => ({ value: [{ confirmationStatus: "confirmed", err: null }] }) });
 const wallet = (mutate) => async (x) => { const out = mutate ? mutate(x) : x; out.signatures = [{ publicKey: key("PAYER"), signature: Buffer.alloc(64, 1) }]; return Object.assign(out, { serialize: () => Buffer.from("W") }); };
-const base = { enforceIntegrity: true, expectedBudget: { units: 250600, microLamports: 0 }, reviewedFeeLamports: 5000 };
+const base = { enforceIntegrity: true, expectedBudget: { units: 250600, microLamports: 0 }, reviewedFeeLamports: 5000, maxFeeLamports: 10000 };
 const run = async (txObj, signTransaction, extra = {}) => { const sent = []; let e = null, r = null; try { r = await R.signSendConfirm({ connection: conn(sent), transaction: txObj, signTransaction, ...base, ...extra }); } catch (x) { e = x; } return { sent, e, r }; };
 
 { const { sent, r, e } = await run(fakeTx(), wallet());
   t.ok("untouched message passes the strict check and is submitted", !e && r.signature === "SIG" && sent.length === 1 && r.timeline.integrityCheck.passed === true && r.timeline.reviewedFee.total === 5000); }
-{ const { sent, e } = await run(fakeTx(), wallet(() => fakeTx({ ixs: [{ p: 3, d: le64(100000) }, { p: 3, d: le32(800000) }, ...REVIEWED.slice(1)] })));
-  t.ok("a wallet that swaps in its own compute budget is rejected, nothing submitted", e?.details?.integrityViolation === true && e.details.submitted === false && sent.length === 0 && /ADDED|REMOVED/.test(e.details.integrityNotes.join())); }
-{ const { sent, e } = await run(fakeTx(), wallet(() => fakeTx({ ixs: [REVIEWED[0], { p: 2, d: [1, 2, 4] }] })));
+{ const { sent, e } = await run(fakeTx(), wallet(() => fakeTx({ ixs: [{ p: 3, d: le64(100000) }, { p: 3, d: le32(800000) }, ...REVIEWED.slice(2)] })));
+  t.ok("a wallet that swaps in its own compute budget is rejected, nothing submitted", e?.details?.integrityViolation === true && e.details.submitted === false && sent.length === 0 && (e.details.feeCapExceeded === true || /ADDED|REMOVED/.test((e.details.integrityNotes || []).join()))); }
+{ const { sent, e } = await run(fakeTx(), wallet(() => fakeTx({ ixs: [REVIEWED[0], REVIEWED[1], { p: 2, d: [1, 2, 4] }] })));
   t.ok("changed instruction data is rejected", e?.details?.integrityViolation === true && sent.length === 0); }
 { const { sent, e } = await run(fakeTx(), wallet(() => fakeTx({ keys: ["OTHER", "A", "PROG1", CBID] })));
   t.ok("a changed fee payer is rejected", e?.details?.integrityViolation === true && /FEE PAYER CHANGED/.test(e.details.integrityNotes.join()) && sent.length === 0); }
 { const { sent, e } = await run(fakeTx(), wallet(() => fakeTx({ keys: ["PAYER", "DEST", "PROG1", CBID] })));
   t.ok("a changed account (destination) is rejected", e?.details?.integrityViolation === true && sent.length === 0); }
-{ const { sent, e } = await run(fakeTx(), wallet(() => fakeTx({ ixs: [REVIEWED[1], REVIEWED[0]] })));
+{ const { sent, e } = await run(fakeTx(), wallet(() => fakeTx({ ixs: [REVIEWED[2], REVIEWED[0], REVIEWED[1]] })));
   t.ok("re-ordered instructions are rejected", e?.details?.integrityViolation === true && sent.length === 0); }
 { const { sent, e } = await run(fakeTx(), wallet(() => fakeTx({ bh: "BH2" })));
   t.ok("a changed blockhash is rejected", e?.details?.integrityViolation === true && sent.length === 0); }
 { const { sent, e } = await run(fakeTx(), wallet(), { reviewedFeeLamports: 4000 });
   t.ok("fee in the transaction differs from the reviewed fee: rejected BEFORE the wallet opens", e?.details?.integrityViolation === true && e.details.submitted === false && sent.length === 0); }
-{ let asked = false; const { e } = await run(fakeTx({ ixs: [{ p: 3, d: le32(999999) }, REVIEWED[1]] }), async (x) => { asked = true; return x; });
+{ let asked = false; const { e } = await run(fakeTx({ ixs: [REVIEWED[0], { p: 3, d: le32(999999) }, REVIEWED[2]] }), async (x) => { asked = true; return x; });
   t.ok("a compute budget that differs from the reviewed one is rejected before the wallet opens", e?.details?.integrityViolation === true && asked === false); }
 { let asked = false; const { e } = await run(fakeTx(), async (x) => { asked = true; return x; }, { method: "signAndSend", sendTransaction: async () => "SIG" });
   t.ok("strict mode refuses the sign-and-send route (cannot be verified)", e?.details?.integrityViolation === true && asked === false); }
@@ -94,11 +97,36 @@ const run = async (txObj, signTransaction, extra = {}) => { const sent = []; let
   console.warn = w;
   t.ok("without enforceIntegrity behaviour is exactly as before (flag only, not blocked)", r.signature === "SIG" && sent.length === 1 && r.timeline.signedMessageDiff.unexpected === true && !r.timeline.integrityEnforced); }
 
+// ---- Phantom Android: explicit price 0 + limit; the previously observed wallet-added price must not be accepted ----
+{ const { sent, r, e } = await run(fakeTx(), wallet());
+  t.ok("pool tx is exactly [price(0) at 0, limit at 1, pool ix]: passes, fee 5,000, 2 budget instructions", !e && r.signature === "SIG" && sent.length === 1 && r.timeline.reviewedFee.total === 5000 && C.hasExactPriceThenLimit(C.readBudget(fakeTx().compileMessage()))); }
+{ // exactly what Phantom Android did to the limit-only build: price 100,000 inserted at index 0 (here also on top of the explicit pair)
+  const { sent, e } = await run(fakeTx(), wallet(() => fakeTx({ ixs: [{ p: 3, d: le64(100000) }, ...REVIEWED] })));
+  t.ok("a wallet-added SetComputeUnitPrice(100,000) is rejected, nothing sent (no allowance for wallet-added instructions)", e?.details?.integrityViolation === true && /ADDED/.test((e.details.integrityNotes || []).join()) && sent.length === 0); }
+{ const { sent, e } = await run(fakeTx(), wallet(() => fakeTx({ ixs: [{ p: 3, d: le64(100000) }, REVIEWED[1], REVIEWED[2]] })));
+  t.ok("a wallet that changes the explicit price 0 into 100,000 is rejected", e?.details?.integrityViolation === true && sent.length === 0); }
+{ const { sent, e } = await run(fakeTx(), wallet(() => fakeTx({ ixs: [...REVIEWED, { p: 3, d: le64(5) }] })));
+  t.ok("multiple/extra compute-budget instructions are rejected", e?.details?.integrityViolation === true && sent.length === 0); }
+{ let asked = false; const { e } = await run(fakeTx({ ixs: [REVIEWED[1], REVIEWED[2]] }), async (x) => { asked = true; return x; });
+  t.ok("the old limit-only build (no explicit price) is refused BEFORE the wallet opens", e?.details?.integrityViolation === true && asked === false); }
+{ let asked = false; const { e } = await run(fakeTx({ ixs: [REVIEWED[1], REVIEWED[0], REVIEWED[2]] }), async (x) => { asked = true; return x; });
+  t.ok("limit before price (wrong order) is refused BEFORE the wallet opens", e?.details?.integrityViolation === true && asked === false); }
+{ let asked = false; const { e } = await run(fakeTx(), async (x) => { asked = true; return x; }, { maxFeeLamports: 4999 });
+  t.ok("fee above the ceiling is refused BEFORE the wallet opens", e?.details?.feeCapExceeded === true && e.details.submitted === false && asked === false); }
+{ const { sent, e } = await run(fakeTx(), wallet(() => fakeTx({ ixs: [{ p: 3, d: le64(160000) }, REVIEWED[1], REVIEWED[2]] })));
+  t.ok("a signed message whose fee exceeds the 10,000 ceiling is rejected as over-cap (priority 40,096 lamports), nothing sent", e?.details?.feeCapExceeded === true && sent.length === 0); }
+t.ok("the absolute ceiling is 10,000 lamports", C.MAX_NETWORK_FEE_LAMPORTS === 10000);
+{ const mk = (list) => C.readBudget(msg(list));
+  t.ok("layout check: exact pair ok; limit-only, price-only, swapped, three budget ixs, price at index 1 all fail",
+    C.hasExactPriceThenLimit(mk([[2, le64(0)], [2, le32(9)], [1, [9]]])) && !C.hasExactPriceThenLimit(mk([[2, le32(9)], [1, [9]]])) && !C.hasExactPriceThenLimit(mk([[2, le64(0)], [1, [9]]]))
+    && !C.hasExactPriceThenLimit(mk([[2, le32(9)], [2, le64(0)], [1, [9]]])) && !C.hasExactPriceThenLimit(mk([[2, le64(0)], [2, le32(9)], [2, le64(1)], [1, [9]]])) && !C.hasExactPriceThenLimit(mk([[1, [9]], [2, le64(0)], [2, le32(9)]]))); }
+
 // ---- guards ----
 { const lib = fs.readFileSync("src/lib/txRunner.js", "utf8").replace(/\/\/.*$/gm, "");
   t.ok("still exactly one wallet request", (lib.match(/await signTransaction\(/g) || []).length === 1); }
 { const page = fs.readFileSync("src/pages/Liquidity.jsx", "utf8");
   t.ok("budget is applied only for legacy Devnet", /if \(legacy && CLUSTER === "devnet"\) \{\s*let units;/.test(page));
-  t.ok("strict check is enabled only when BALNEX applied a budget", /enforceIntegrity: !!active\.budget/.test(page)); }
+  t.ok("strict check is enabled only when BALNEX applied a budget", /enforceIntegrity: !!active\.budget/.test(page));
+  t.ok("the 10,000 ceiling is passed to signing and checked at review time", /maxFeeLamports: active\.budget \? MAX_NETWORK_FEE_LAMPORTS : null/.test(page) && /networkFee > MAX_NETWORK_FEE_LAMPORTS/.test(page)); }
 { const src = fs.readFileSync("src/lib/computeBudget.js", "utf8"); t.ok("computeBudget.js has no imports (pure)", !/^import /m.test(src)); }
 process.exit(t.done("computeBudget (MOCKED)") ? 1 : 0);

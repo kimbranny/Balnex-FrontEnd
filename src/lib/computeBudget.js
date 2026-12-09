@@ -15,9 +15,13 @@ export const MARGIN_PERCENT = 25; // headroom above what the simulation consumed
 export const BUDGET_INSTRUCTION_UNITS = 600; // the budget instructions themselves run too (2 x ~150, rounded up)
 export const DEFAULT_UNITS_PER_INSTRUCTION = 200_000; // what the runtime assumes when no limit instruction exists
 
-// Devnet priority fee BALNEX asks for. 0 means NO price instruction is added (the SDK does the same for 0), so the
-// priority fee is exactly 0 lamports. Whether Phantom Android then leaves the transaction alone is verified on a device.
+// Devnet priority fee BALNEX asks for. The pool transaction carries an EXPLICIT SetComputeUnitPrice(0) before the limit, so
+// the priority fee is exactly 0 lamports and Phantom sees a price instruction and adds none (verified on Phantom Android with a
+// sign-only test: limit-only was changed by the wallet, price 0 + limit and price 1 + limit came back byte-identical).
 export const PRIORITY_MICROLAMPORTS = 0;
+// Absolute ceiling on the TOTAL network fee (base + priority) of a BALNEX pool transaction. Enforced before the wallet opens
+// and again on what the wallet returns.
+export const MAX_NETWORK_FEE_LAMPORTS = 10_000;
 
 const keyStr = (k) => k?.toBase58?.() ?? String(k);
 
@@ -45,12 +49,13 @@ const u64le = (n) => {
   return b;
 };
 
-// Plain descriptions of the instructions to prepend, in the SDK's order. The caller wraps them as TransactionInstructions.
-export function budgetInstructionSpecs({ units, microLamports = PRIORITY_MICROLAMPORTS }) {
+// Plain descriptions of the instructions to prepend: [price, limit], price first. The price is ALWAYS present (even 0) unless
+// the caller passes explicitPrice:false (only the diagnostic's limit-only variant does). The caller wraps them as TransactionInstructions.
+export function budgetInstructionSpecs({ units, microLamports = PRIORITY_MICROLAMPORTS, explicitPrice = true }) {
   if (!Number.isInteger(units) || units <= 0 || units > MAX_COMPUTE_UNITS) throw new Error("Invalid compute unit limit.");
   if (!Number.isInteger(microLamports) || microLamports < 0) throw new Error("Invalid priority fee.");
   const specs = [];
-  if (microLamports > 0) specs.push({ kind: "price", programId: COMPUTE_BUDGET_PROGRAM_ID, data: u64le(microLamports) });
+  if (explicitPrice || microLamports > 0) specs.push({ kind: "price", programId: COMPUTE_BUDGET_PROGRAM_ID, data: u64le(microLamports) });
   specs.push({ kind: "limit", programId: COMPUTE_BUDGET_PROGRAM_ID, data: u32le(units) });
   return specs;
 }
@@ -62,19 +67,29 @@ export function readBudget(message) {
   let price = 0n;
   let budgetCount = 0;
   let others = 0;
+  const budgetTags = []; // [{ index, tag }] in message order; lets callers check exactly [price at 0, limit at 1]
+  let position = -1;
   for (const ix of message.compiledInstructions ?? []) {
+    position += 1;
     if (keys[ix.programIdIndex] !== COMPUTE_BUDGET_PROGRAM_ID) {
       others += 1;
       continue;
     }
     budgetCount += 1;
     const d = Uint8Array.from(ix.data);
+    budgetTags.push({ index: position, tag: d[0], bytes: d.length });
     const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
     if (d[0] === 2 && d.length >= 5) limit = dv.getUint32(1, true);
     if (d[0] === 3 && d.length >= 9) price = dv.getBigUint64(1, true);
   }
   const effectiveLimit = limit ?? Math.min(MAX_COMPUTE_UNITS, DEFAULT_UNITS_PER_INSTRUCTION * others);
-  return { limit, effectiveLimit, microLamports: price, budgetInstructionCount: budgetCount, otherInstructionCount: others };
+  return { limit, effectiveLimit, microLamports: price, budgetInstructionCount: budgetCount, otherInstructionCount: others, budgetTags };
+}
+
+// True only for exactly two compute-budget instructions: SetComputeUnitPrice (tag 3, 9 bytes) at index 0 then SetComputeUnitLimit (tag 2, 5 bytes) at index 1.
+export function hasExactPriceThenLimit(budget) {
+  const t = budget?.budgetTags ?? [];
+  return t.length === 2 && t[0].index === 0 && t[0].tag === 3 && t[0].bytes === 9 && t[1].index === 1 && t[1].tag === 2 && t[1].bytes === 5;
 }
 
 // The fee the cluster charges for this exact message: 5,000 per signature + ceil(price x limit / 1e6).

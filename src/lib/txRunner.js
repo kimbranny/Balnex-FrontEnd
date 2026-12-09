@@ -4,7 +4,7 @@
 // steps so a failure always says WHICH step failed, and whether anything was sent.
 // It never touches private keys; the wallet signs inside the wallet app.
 import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { feeFromMessage } from "./computeBudget";
+import { feeFromMessage, hasExactPriceThenLimit } from "./computeBudget";
 
 const KNOWN_PROGRAMS = {
   [SystemProgram.programId.toBase58()]: "System",
@@ -382,7 +382,7 @@ async function fetchFailureDetails(connection, signature) {
 //   "signAndSend" Phantom's own sign-and-send (only when the user picks it after a failure)
 // Exactly ONE wallet request is made per call. After any failure (including Phantom's -32603)
 // nothing is retried here; the caller must rebuild from fresh chain state on user request.
-export async function signSendConfirm({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method = "sign", context = {}, refreshBlockhash = false, reviewedFeeLamports = null, enforceIntegrity = false, expectedBudget = null }) {
+export async function signSendConfirm({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method = "sign", context = {}, refreshBlockhash = false, reviewedFeeLamports = null, enforceIntegrity = false, expectedBudget = null, maxFeeLamports = null }) {
   const message = messageOf(transaction);
   // Timing facts for failure reports: which endpoint, which blockhash, how old it was, block heights at each step.
   const timeline = {
@@ -395,7 +395,7 @@ export async function signSendConfirm({ connection, transaction, signTransaction
     ageAtSignRequestMs: transaction.blockhashAcquiredAt ? Date.now() - transaction.blockhashAcquiredAt : null,
   };
   try {
-    return await signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline, refreshBlockhash, reviewedFeeLamports, enforceIntegrity, expectedBudget });
+    return await signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline, refreshBlockhash, reviewedFeeLamports, enforceIntegrity, expectedBudget, maxFeeLamports });
   } catch (err) {
     if (err instanceof StageError) {
       finalizeTimeline(timeline);
@@ -726,7 +726,7 @@ const attemptRecord = (method, err) => ({
   chain: errorChain(err),
 });
 
-async function signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline: tl = {}, refreshBlockhash = false, reviewedFeeLamports = null, enforceIntegrity = false, expectedBudget = null }) {
+async function signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline: tl = {}, refreshBlockhash = false, reviewedFeeLamports = null, enforceIntegrity = false, expectedBudget = null, maxFeeLamports = null }) {
   const useSignAndSend = method === "signAndSend";
   if (useSignAndSend ? typeof sendTransaction !== "function" : typeof signTransaction !== "function") {
     throw new StageError("signing", "Your wallet can't sign transactions this way. Reconnect Phantom and try again.", {
@@ -766,7 +766,11 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
       throw new StageError("prepare", `Couldn't verify the transaction's fee before signing (${sanitizeText(err?.message)}). Nothing was sent.`, { submitted: false, integrityViolation: true });
     }
     tl.reviewedFee = { baseFee: fee.baseFee, priorityFee: fee.priorityFee, total: fee.total, computeUnitLimit: fee.limit, microLamportsPerUnit: fee.microLamports };
-    const budgetOk = !expectedBudget || (fee.limit === expectedBudget.units && fee.microLamports === expectedBudget.microLamports && fee.budgetInstructionCount === (expectedBudget.microLamports > 0 ? 2 : 1));
+    // Exactly [SetComputeUnitPrice at index 0, SetComputeUnitLimit at index 1], with the reviewed values.
+    const budgetOk = !expectedBudget || (fee.limit === expectedBudget.units && fee.microLamports === expectedBudget.microLamports && fee.budgetInstructionCount === 2 && hasExactPriceThenLimit(fee));
+    if (maxFeeLamports != null && fee.total > maxFeeLamports) {
+      throw new StageError("prepare", `The network fee (${fee.total} lamports) is above BALNEX's ${maxFeeLamports}-lamport safety ceiling. The wallet was not opened and nothing was sent.`, { submitted: false, integrityViolation: true, feeCapExceeded: true });
+    }
     if (!budgetOk || (reviewedFeeLamports != null && fee.total !== reviewedFeeLamports)) {
       throw new StageError("prepare", "The transaction's fee or compute budget no longer matches what you reviewed. Nothing was sent. Rebuild and review again.", { submitted: false, integrityViolation: true });
     }
@@ -856,6 +860,10 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
         feeAfter = describeFee(signed);
       } catch {
         feeAfter = null;
+      }
+      if (maxFeeLamports != null && feeAfter && feeAfter.total > maxFeeLamports) {
+        tl.integrityCheck = { passed: false, feeAfterSigning: feeAfter.total, feeCapLamports: maxFeeLamports, notes: ["fee above the safety ceiling after signing"] };
+        throw new StageError("signing", `The signed transaction's fee (${feeAfter.total} lamports) is above BALNEX's ${maxFeeLamports}-lamport safety ceiling. BALNEX rejected it and sent nothing.`, { submitted: false, integrityViolation: true, feeCapExceeded: true });
       }
       const same = tl.messageUnchangedBySigning === true && tl.signedMessageDiff?.messageIdentical === true && feeAfter?.total === tl.reviewedFee?.total;
       tl.integrityCheck = { passed: same, messageBytesIdentical: tl.messageUnchangedBySigning, diffIdentical: tl.signedMessageDiff?.messageIdentical ?? null, feeAfterSigning: feeAfter?.total ?? null, notes: tl.signedMessageDiff?.notes ?? [] };
