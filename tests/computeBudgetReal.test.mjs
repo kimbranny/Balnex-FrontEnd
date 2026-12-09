@@ -63,10 +63,10 @@ const before = mk(poolIxs());
 const sizeBefore = before.serialize(NS).length;
 const tx = mk(poolIxs());
 const added = RAY.applyComputeBudget(tx, { units: 250600, microLamports: 0 });
-t.ok("applyComputeBudget prepends exactly the limit instruction (price 0)", added === 1 && tx.instructions.length === 5 && tx.instructions[0].programId.equals(ComputeBudgetProgram.programId));
-t.ok("the four original instructions follow, unchanged and in order", poolIxs().every((x, i) => same(x, tx.instructions[i + 1]) || (x.programId.equals(tx.instructions[i + 1].programId) && Buffer.compare(x.data, tx.instructions[i + 1].data) === 0 && x.keys.length === tx.instructions[i + 1].keys.length)));
-{ const sdkTx = mk(poolIxs()); sdkTx.instructions.unshift(...SDK.addComputeBudget({ units: 250600, microLamports: 0 }).instructions);
-  t.ok("the transaction equals what the SDK's computeBudgetConfig would have built (message bytes identical)", Buffer.compare(sdkTx.serializeMessage(), tx.serializeMessage()) === 0); }
+t.ok("applyComputeBudget prepends exactly [SetComputeUnitPrice(0), SetComputeUnitLimit], in that order", added === 2 && tx.instructions.length === 6 && tx.instructions[0].programId.equals(ComputeBudgetProgram.programId) && tx.instructions[1].programId.equals(ComputeBudgetProgram.programId) && same(tx.instructions[0], ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 0 })) && same(tx.instructions[1], ComputeBudgetProgram.setComputeUnitLimit({ units: 250600 })));
+t.ok("the four original instructions follow, unchanged and in order", poolIxs().every((x, i) => x.programId.equals(tx.instructions[i + 2].programId) && Buffer.compare(x.data, tx.instructions[i + 2].data) === 0 && x.keys.length === tx.instructions[i + 2].keys.length));
+{ const sdkTx = mk(poolIxs()); sdkTx.instructions.unshift(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 0 }), ...SDK.addComputeBudget({ units: 250600, microLamports: 0 }).instructions);
+  t.ok("the transaction equals the SDK's limit with an explicit web3.js SetComputeUnitPrice(0) in front (message bytes identical)", Buffer.compare(sdkTx.serializeMessage(), tx.serializeMessage()) === 0); }
 { const tx2 = mk(poolIxs()); RAY.applyComputeBudget(tx2, { units: 250600, microLamports: 1500 });
   const sdkTx = mk(poolIxs()); sdkTx.instructions.unshift(...SDK.addComputeBudget({ units: 250600, microLamports: 1500 }).instructions);
   t.ok("with a price too: identical to the SDK's output", Buffer.compare(sdkTx.serializeMessage(), tx2.serializeMessage()) === 0); }
@@ -75,7 +75,7 @@ t.ok("a signed transaction is never modified", (() => { const s = mk(poolIxs());
 
 // 4. size and fee from the final message
 const sizeAfter = tx.serialize(NS).length;
-t.ok(`size grows only by the ComputeBudget program key (32) + the limit instruction (8) (${sizeBefore} -> ${sizeAfter}) and stays below 1,232 bytes`, sizeAfter - sizeBefore === 32 + 1 + 1 + 1 + 5 && sizeAfter < 1232);
+t.ok(`size grows only by the ComputeBudget program key (32) + the price instruction (12) + the limit instruction (8) (${sizeBefore} -> ${sizeAfter}) and stays below 1,232 bytes`, sizeAfter - sizeBefore === 32 + (1 + 1 + 1 + 9) + (1 + 1 + 1 + 5) && sizeAfter < 1232);
 { const signedTx = mk(poolIxs()); RAY.applyComputeBudget(signedTx, { units: 250600, microLamports: 1500 }); signedTx.partialSign(kp);
   t.ok("signed, with price and limit, strict serialization is still below 1,232 bytes", signedTx.serialize().length < 1232); }
 { const f = R.describeFee(tx);
