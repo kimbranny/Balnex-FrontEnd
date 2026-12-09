@@ -293,11 +293,6 @@ export default function App() {
     setSocials((prev) => ({ ...prev, ...Object.fromEntries(Object.keys(prev).map((k) => [k, checked.links[k] || ""])) }));
     goToStep(3);
   }
-  function skipSocials() {
-    setSocials(EMPTY_SOCIALS);
-    setSocialErrors({});
-    goToStep(3);
-  }
 
   // Live cost of the creation transaction (account rent from the network). Read when the review opens.
   useEffect(() => {
@@ -1072,12 +1067,9 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="guided-actions three">
+                  <div className="guided-actions">
                     <button className="secondary-button" type="button" onClick={() => goToStep(1)}>
                       ← Back
-                    </button>
-                    <button className="secondary-button" type="button" onClick={skipSocials}>
-                      Skip
                     </button>
                     <button className="primary" type="button" onClick={continueFromSocials}>
                       Continue <span>→</span>

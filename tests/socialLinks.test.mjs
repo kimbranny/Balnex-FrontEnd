@@ -74,9 +74,8 @@ t.ok("server without socials still works (links stay optional)", (() => { try { 
 // ---------- journey source guards ----------
 t.ok("wizard has exactly the four real steps in order", /const STEPS = \["Details", "Socials", "Authorities", "Review"\]/.test(app));
 t.ok("Trading Fee / First Buy are NOT presented as steps", !/STEPS = \[[^\]]*(Trading Fee|First Buy)/.test(app));
-t.ok("Socials is labelled optional and has a Skip action wired to skipSocials", /optional-tag/.test(app) && /onClick=\{skipSocials\}/.test(app));
+t.ok("Socials is labelled optional and has NO Skip button (Continue with empty fields is the skip)", /optional-tag/.test(app) && !/skipSocials/.test(app) && !/>\s*Skip\s*</.test(app));
 t.ok("Continue from Socials re-validates before advancing", /function continueFromSocials\(\)[\s\S]{0,400}normalizeSocials\(socials\)[\s\S]{0,400}hasErrors/.test(app));
-t.ok("Skip clears the entered links", /function skipSocials\(\)[\s\S]{0,120}setSocials\(EMPTY_SOCIALS\)/.test(app));
 t.ok("links live in one state object, so Back/Forward keeps them (no reset on step change)", !/setStep\([^)]*\)[^;]{0,60}setSocials\(EMPTY_SOCIALS\)/.test(app));
 t.ok("createToken re-validates links and balance itself, not only via the disabled button", /const socialCheck = normalizeSocials\(socials\)/.test(app) && /checkCreationBalance/.test(app));
 t.ok("createToken still runs the existing SOL-free metadata/transaction path (no new signing code)", /prepareMetadata\(/.test(app) && /verifyTokenMetadata\(/.test(app));

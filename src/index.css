@@ -2388,15 +2388,6 @@ pre {
   box-shadow: var(--shadow-glow);
 }
 
-.guided-actions.three {
-  grid-template-columns: 1fr;
-}
-
-@media (min-width: 640px) {
-  .guided-actions.three {
-    grid-template-columns: 1fr 1fr 1.4fr;
-  }
-}
 
 @media (max-width: 460px) {
   .guided-step-labels .optional-tag {
@@ -2429,3 +2420,13 @@ button, .primary, .secondary-button { max-width: 100%; }
 .review-row strong { text-align: right; }
 @media (max-width: 359px) { .review-row { gap: 8px; padding: 12px; } .review-token { gap: 10px; padding: 12px; } }
 .footer .build-id { display: block; margin-top: 6px; color: var(--text-muted); font-size: 11px; letter-spacing: 0.3px; overflow-wrap: anywhere; opacity: 0.8; }
+
+/* Buttons beside a heading must never wrap their label ("Refres / h" on narrow phones). */
+.panel-top > .secondary-button.compact {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  align-self: flex-start;
+}
+.panel-top > div:first-child {
+  min-width: 0;
+}
