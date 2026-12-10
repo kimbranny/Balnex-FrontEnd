@@ -382,7 +382,7 @@ async function fetchFailureDetails(connection, signature) {
 //   "signAndSend" Phantom's own sign-and-send (only when the user picks it after a failure)
 // Exactly ONE wallet request is made per call. After any failure (including Phantom's -32603)
 // nothing is retried here; the caller must rebuild from fresh chain state on user request.
-export async function signSendConfirm({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method = "sign", context = {}, refreshBlockhash = false, reviewedFeeLamports = null, enforceIntegrity = false, expectedBudget = null, maxFeeLamports = null }) {
+export async function signSendConfirm({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method = "sign", context = {}, refreshBlockhash = false, reviewedFeeLamports = null, enforceIntegrity = false, expectedBudget = null, maxFeeLamports = null, onBeforeSend = null, confirmTimeoutMs = 90000 }) {
   const message = messageOf(transaction);
   // Timing facts for failure reports: which endpoint, which blockhash, how old it was, block heights at each step.
   const timeline = {
@@ -395,7 +395,7 @@ export async function signSendConfirm({ connection, transaction, signTransaction
     ageAtSignRequestMs: transaction.blockhashAcquiredAt ? Date.now() - transaction.blockhashAcquiredAt : null,
   };
   try {
-    return await signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline, refreshBlockhash, reviewedFeeLamports, enforceIntegrity, expectedBudget, maxFeeLamports });
+    return await signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline, refreshBlockhash, reviewedFeeLamports, enforceIntegrity, expectedBudget, maxFeeLamports, onBeforeSend, confirmTimeoutMs });
   } catch (err) {
     if (err instanceof StageError) {
       finalizeTimeline(timeline);
@@ -726,7 +726,7 @@ const attemptRecord = (method, err) => ({
   chain: errorChain(err),
 });
 
-async function signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline: tl = {}, refreshBlockhash = false, reviewedFeeLamports = null, enforceIntegrity = false, expectedBudget = null, maxFeeLamports = null }) {
+async function signSendConfirmInner({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method, timeline: tl = {}, refreshBlockhash = false, reviewedFeeLamports = null, enforceIntegrity = false, expectedBudget = null, maxFeeLamports = null, onBeforeSend = null, confirmTimeoutMs = 90000 }) {
   const useSignAndSend = method === "signAndSend";
   if (useSignAndSend ? typeof sendTransaction !== "function" : typeof signTransaction !== "function") {
     throw new StageError("signing", "Your wallet can't sign transactions this way. Reconnect Phantom and try again.", {
@@ -875,8 +875,32 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
         );
       }
     }
+    if (enforceIntegrity) {
+      // The wallet may have been open for a long time. If the blockhash died meanwhile, stop BEFORE anything leaves this
+      // device: the user must start again explicitly (rebuild, review, sign). Nothing is rebuilt or signed automatically.
+      const stillValid = await connection.isBlockhashValid(blockhash, { commitment: "confirmed" }).then((r) => r.value).catch(() => null);
+      const nowHeight = await readHeight(connection);
+      const lastValid = tl.lastValidBlockHeight ?? transaction.lastValidBlockHeight ?? null;
+      tl.blockhashValidAfterSigning = stillValid;
+      if (stillValid === false || (lastValid != null && nowHeight.height != null && nowHeight.height > lastValid)) {
+        throw new StageError("signing", "The blockhash expired while your wallet was open. Nothing was sent. Tap Review pool cost to rebuild the transaction, then sign again.", { submitted: false, staleAfterSigning: true, requiresUserAction: true });
+      }
+    }
     onStage?.("submitting");
     tl.submitStartedAt = new Date().toISOString();
+    // Recovery pointer FIRST: the transaction's signature is known from the signed bytes, so it is saved (and must be readable
+    // back) before anything is broadcast. If it can't be saved, nothing is broadcast.
+    let preSignature = null;
+    if (typeof onBeforeSend === "function") {
+      try {
+        preSignature = signatureOf(signed);
+        if (!preSignature) throw new Error("the signed transaction has no signature");
+        tl.preSendSignature = preSignature;
+        await onBeforeSend({ signature: preSignature, blockhash, lastValidBlockHeight: tl.lastValidBlockHeight ?? transaction.lastValidBlockHeight ?? null });
+      } catch (err) {
+        throw new StageError("submission", `BALNEX couldn't save its recovery record, so nothing was sent (${sanitizeText(err?.message || err)}).`, { submitted: false, recoveryRecordFailed: true, cause: err });
+      }
+    }
     try {
       signature = await connection.sendRawTransaction(signed.serialize(), {
         skipPreflight: false,
@@ -900,11 +924,20 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
         blockhashFailure = await classifyBlockhashFailure(connection, tl);
         tl.blockhashFailure = blockhashFailure;
       }
-      throw new StageError(
-        "submission",
-        `${err?.message || "The network rejected the transaction."} ${blockhashFailure ? BLOCKHASH_TEXT[blockhashFailure] : ""} ${lastLogLine(logs)}`.replace(/\s+/g, " ").trim(),
-        { submitted: false, logs, attempts, cause: err, blockhashFailure }
-      );
+      if (preSignature && isAmbiguousSendError(err, logs)) {
+        // The node may or may not have received it. Never rebuild or send again: the same signature is checked on-chain below.
+        tl.ambiguousSend = { message: sanitizeText(err?.message || err), at: new Date().toISOString() };
+        signature = preSignature;
+      } else {
+        throw new StageError(
+          "submission",
+          `${err?.message || "The network rejected the transaction."} ${blockhashFailure ? BLOCKHASH_TEXT[blockhashFailure] : ""} ${lastLogLine(logs)}`.replace(/\s+/g, " ").trim(),
+          { submitted: false, logs, attempts, cause: err, blockhashFailure }
+        );
+      }
+    }
+    if (preSignature && signature !== preSignature) {
+      throw new StageError("submission", "The network returned a different transaction signature than the one BALNEX computed. Treat the attempt as unverified and do not create another pool.", { submitted: true, signature, expectedSignature: preSignature, landed: "unknown", attempts });
     }
   } else {
     onStage?.("signing-alt");
@@ -941,7 +974,7 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
   onStage?.("confirming");
   let result;
   try {
-    result = await waitForSignature(connection, signature, blockhash);
+    result = await waitForSignature(connection, signature, blockhash, confirmTimeoutMs);
   } catch (err) {
     console.error("Confirmation error:", err);
     throw new StageError("confirmation", `Couldn't check the transaction status: ${err?.message || err}`, {
@@ -1003,6 +1036,119 @@ export function toFailure(err) {
       : new StageError("unknown", err?.message || String(err) || "Unknown error.", { submitted: null, cause: err });
   console.error("[BALNEX] transaction failure", describeError(stageError), err);
   return { info: userMessage(stageError), diag: describeError(stageError) };
+}
+
+// ---- Pre-send recovery, ambiguous send errors, strong pool verification ----
+const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+export function encodeBase58(bytes) {
+  const input = Uint8Array.from(bytes);
+  let zeros = 0;
+  while (zeros < input.length && input[zeros] === 0) zeros += 1;
+  const digits = [];
+  for (let i = zeros; i < input.length; i += 1) {
+    let carry = input[i];
+    for (let j = 0; j < digits.length; j += 1) {
+      carry += digits[j] << 8;
+      digits[j] = carry % 58;
+      carry = Math.floor(carry / 58);
+    }
+    while (carry > 0) {
+      digits.push(carry % 58);
+      carry = Math.floor(carry / 58);
+    }
+  }
+  return "1".repeat(zeros) + digits.reverse().map((d) => B58[d]).join("");
+}
+// The transaction id: the first signature of the signed transaction, base58. Known before anything is broadcast.
+export function signatureOf(signed) {
+  const sig = signed?.signature ?? signed?.signatures?.[0]?.signature ?? null;
+  return sig && sig.length === 64 && Array.from(sig).some((b) => b !== 0) ? encodeBase58(sig) : null;
+}
+// A send error that PROVES the node refused the transaction (it never entered the network) versus one that doesn't say
+// (timeout, dropped connection, rate limit, 5xx, ...). Only the second kind is reconciled by signature; both keep the record.
+export function isAmbiguousSendError(err, logs = null) {
+  const text = `${err?.message || ""} ${err?.error?.message || ""} ${(logs || []).join(" ")}`;
+  if (Array.isArray(logs) && logs.length > 0) return false;
+  if (/simulation failed|blockhash not found|insufficient (funds|lamports)|attempt to debit|custom program error|invalid account|signature verification|too large/i.test(text)) return false;
+  return true;
+}
+
+// What a CPMM "initialize" instruction fixes about the pool, read from the reviewed transaction's own accounts
+// (account order: 0 creator, 2 pool authority, 3 pool state, 4 mint A, 5 mint B, 6 LP mint, 10 vault A, 11 vault B).
+export function expectedPoolFromInstructions(instructions, programId) {
+  const ix = (instructions || []).find((i) => b58(i.programId) === programId && (i.keys || []).length >= 12);
+  if (!ix) return null;
+  const k = (n) => b58(ix.keys[n].pubkey);
+  return { creator: k(0), authority: k(2), poolId: k(3), mintA: k(4), mintB: k(5), lpMint: k(6), vaultA: k(10), vaultB: k(11) };
+}
+
+// Strong check that a pool really exists and is what was reviewed. Throws StageError("verification") otherwise
+// (details.mismatch = true for a definite mismatch, false for "couldn't read it"). Reads only; never sends anything.
+//   program ownership, pool state fields (creator, mints, LP mint, both vaults), each vault's mint/owner/balance,
+//   LP supply (> 0 in the state and on the LP mint), reserves (> 0), and the deposit match (reported, not required).
+export async function verifyPoolStrong({ connection, programId, expected, decodePool, signature = null, attempts = 3, delayMs = 1500 }) {
+  const bad = (message, extra = {}) => new StageError("verification", message, { submitted: true, signature, mismatch: true, ...extra });
+  const unreadable = (message, cause) => new StageError("verification", message, { submitted: true, signature, mismatch: false, cause });
+  if (!expected?.poolId || !expected?.vaultA || !expected?.vaultB || !expected?.lpMint || !expected?.mintA || !expected?.mintB || typeof decodePool !== "function") {
+    throw unreadable("The expected pool details are incomplete, so the pool can't be verified. The lifecycle was not advanced.");
+  }
+  let account = null;
+  for (let i = 0; i < attempts && !account; i += 1) {
+    try {
+      account = await connection.getAccountInfo(new PublicKey(expected.poolId), "confirmed");
+    } catch (err) {
+      if (i === attempts - 1) throw unreadable(`Couldn't read the pool account (${sanitizeText(err?.message || err)}).`, err);
+    }
+    if (!account && i < attempts - 1) await sleep(delayMs);
+  }
+  if (!account) throw unreadable("The transaction confirmed, but the pool account isn't visible yet. The lifecycle was not advanced; recheck in a moment.");
+  if (b58(account.owner) !== programId) throw bad("An account exists at the pool address, but it isn't owned by the Raydium CPMM program.");
+  let state;
+  try {
+    state = decodePool(account.data);
+  } catch (err) {
+    throw bad(`The pool account can't be decoded (${sanitizeText(err?.message || err)}).`);
+  }
+  if (!state) throw bad("The pool account is too short to be a Raydium CPMM pool.");
+  const same = (a, b) => b58(a) === b58(b);
+  if (expected.creator && !same(state.creator, expected.creator)) throw bad("The pool's creator isn't the wallet that signed.");
+  if (!same(state.mintA, expected.mintA) || !same(state.mintB, expected.mintB)) throw bad("The pool's token mints aren't the reviewed pair.");
+  if (expected.tokenMint && expected.wsolMint) {
+    const mints = [b58(state.mintA), b58(state.mintB)];
+    if (!(mints.includes(expected.tokenMint) && mints.includes(expected.wsolMint))) throw bad("The pool isn't the Token/SOL pair that was reviewed.");
+  }
+  if (!same(state.lpMint, expected.lpMint)) throw bad("The pool's LP mint isn't the reviewed one.");
+  if (!same(state.vaultA, expected.vaultA) || !same(state.vaultB, expected.vaultB)) throw bad("The pool's vault addresses aren't the reviewed ones.");
+
+  const readVault = async (address, mint) => {
+    let info;
+    try {
+      info = (await connection.getParsedAccountInfo(new PublicKey(address), "confirmed"))?.value?.data?.parsed?.info;
+    } catch (err) {
+      throw unreadable(`Couldn't read a pool vault (${sanitizeText(err?.message || err)}).`, err);
+    }
+    if (!info) throw bad("A pool vault isn't a readable token account.");
+    if (info.mint !== mint) throw bad("A pool vault holds a different token than expected.");
+    if (expected.authority && info.owner !== expected.authority) throw bad("A pool vault isn't owned by the pool authority.");
+    return BigInt(info.tokenAmount?.amount ?? 0);
+  };
+  const reserveA = await readVault(expected.vaultA, expected.mintA);
+  const reserveB = await readVault(expected.vaultB, expected.mintB);
+  if (!(reserveA > 0n && reserveB > 0n)) throw bad("The pool has an empty reserve, so it isn't initialised with liquidity.");
+
+  let supply;
+  try {
+    supply = BigInt((await connection.getTokenSupply(new PublicKey(expected.lpMint), "confirmed"))?.value?.amount ?? 0);
+  } catch (err) {
+    throw unreadable(`Couldn't read the LP supply (${sanitizeText(err?.message || err)}).`, err);
+  }
+  if (!(supply > 0n) || !(BigInt(state.lpSupplyRaw ?? 0) > 0n)) throw bad("The pool has no LP supply, so liquidity wasn't minted.");
+
+  const solIsA = expected.wsolMint ? expected.mintA === expected.wsolMint : null;
+  const depositMatch = expected.solRaw != null && expected.tokenRaw != null && solIsA != null
+    ? (solIsA ? reserveA === BigInt(expected.solRaw) && reserveB === BigInt(expected.tokenRaw) : reserveB === BigInt(expected.solRaw) && reserveA === BigInt(expected.tokenRaw))
+    : null;
+  return { ok: true, reserveA: String(reserveA), reserveB: String(reserveB), lpSupply: String(supply), depositMatch };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

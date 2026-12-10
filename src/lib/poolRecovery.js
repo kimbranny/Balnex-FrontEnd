@@ -8,7 +8,7 @@ export const RECOVERY_SUBMITTED = "submitted";
 
 export const isRecoveryRecord = (record) => record?.recovery === RECOVERY_SUBMITTED;
 
-export function buildSubmittedRecord({ prepared, owner, cluster, mint, symbol, name, signature, blockhash, solRaw, tokenDeposited, now = Date.now() }) {
+export function buildSubmittedRecord({ prepared, owner, cluster, mint, symbol, name, signature, blockhash, lastValidBlockHeight = null, expectedPool = null, solRaw, tokenDeposited, now = Date.now() }) {
   return {
     poolId: prepared.poolId,
     owner,
@@ -18,6 +18,9 @@ export function buildSubmittedRecord({ prepared, owner, cluster, mint, symbol, n
     name: name || "",
     signature,
     blockhash: blockhash || null,
+    lastValidBlockHeight: lastValidBlockHeight ?? null,
+    // What the reviewed transaction fixed about the pool (vaults, mints, LP mint, authority, creator): lets a reload verify strongly.
+    expectedPool: expectedPool || null,
     lpMint: prepared.lpMint,
     programId: prepared.programId,
     solDeposited: String(solRaw),

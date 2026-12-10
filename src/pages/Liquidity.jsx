@@ -22,7 +22,8 @@ import { useSolBalance } from "../lib/useSolBalance";
 import { LIQUIDITY_ATTEMPT_EVENTS } from "../lib/liquidityGuard";
 import { readTokenBalanceRaw } from "../lib/poolBalances";
 import RemoveLiquidity from "../components/RemoveLiquidity";
-import { deletePoolRecord, loadPoolRecords, markPoolRecord, savePoolRecord, verifyPool } from "../lib/pools";
+import { deletePoolRecord, loadPoolRecords, markPoolRecord, savePoolRecord, savePoolRecordDurably, verifyPool } from "../lib/pools";
+import { decodePoolState } from "../lib/lifecycleAudit";
 import { assertExpectedNetwork, clusterLabel } from "../lib/network";
 import { buildSubmittedRecord, isRecoveryRecord, mayRebuildAfter } from "../lib/poolRecovery";
 import { applyComputeBudget, loadRaydium, prepareCreatePool, readLpAccounts, readMint } from "../lib/raydium";
@@ -41,6 +42,8 @@ import {
   estimateNetworkFee,
   signOnlyVerify,
   signSendConfirm,
+  expectedPoolFromInstructions,
+  verifyPoolStrong,
   simulateWithCost,
   toFailure,
   verifyPoolAccount,
@@ -231,6 +234,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
         owner: publicKey,
         record,
         getRaydium: () => loadRaydium({ connection, publicKey, signAllTransactions }),
+        strongVerify: (args) => verifyPoolStrong({ ...args, decodePool: decodePoolState }),
       });
       return result;
     },
@@ -683,6 +687,27 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
           enforceIntegrity: !!active.budget,
           expectedBudget: active.budget ? { units: active.budget.units, microLamports: active.budget.microLamports } : null,
           maxFeeLamports: active.budget ? MAX_NETWORK_FEE_LAMPORTS : null,
+          // Saved AND read back before anything is broadcast (signature, pool, blockhash, last valid height, what was reviewed).
+          // If storage refuses it, nothing is sent. An unclear send result keeps this record and is reconciled by signature.
+          onBeforeSend: ({ signature: sig, blockhash, lastValidBlockHeight }) => {
+            savePoolRecordDurably(
+              buildSubmittedRecord({
+                prepared: active.prepared,
+                owner: publicKey.toBase58(),
+                cluster: CLUSTER,
+                mint: selected.mint,
+                symbol: selected.symbol,
+                name: selected.name,
+                signature: sig,
+                blockhash,
+                lastValidBlockHeight,
+                expectedPool: expectedPoolFromInstructions(active.prepared.built.transaction.instructions, active.prepared.programId),
+                solRaw: active.solRaw,
+                tokenDeposited: fromRawUnits(active.tokenRaw, active.mintInfo.decimals),
+              })
+            );
+            submittedSaved = true;
+          },
           // Saved the moment the wallet-signed transaction is submitted, BEFORE confirmation and
           // verification, so a timeout or failed lookup can never make a possibly-landed pool
           // unrecoverable. It is marked as an unverified recovery record until the chain confirms it.
@@ -715,6 +740,21 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
 
       setStage("Verifying the pool on-chain…");
       await verifyPoolAccount(connection, active.prepared.poolId, active.prepared.programId, signature);
+      // Strong check BEFORE the record is marked verified or the lifecycle moves: program owner, creator, mints, LP mint,
+      // vault addresses/owners/balances, reserves and LP supply, all against what the reviewed transaction fixed.
+      {
+        const expectedPool = expectedPoolFromInstructions(active.prepared.built.transaction.instructions, active.prepared.programId);
+        if (!expectedPool || expectedPool.poolId !== active.prepared.poolId || expectedPool.lpMint !== active.prepared.lpMint) {
+          throw new StageError("verification", "The reviewed transaction doesn't match the pool that was expected. The lifecycle was not advanced.", { submitted: true, signature, mismatch: true });
+        }
+        await verifyPoolStrong({
+          connection,
+          programId: active.prepared.programId,
+          expected: { ...expectedPool, tokenMint: selected.mint, wsolMint: WSOL_MINT, solRaw: String(active.solRaw), tokenRaw: String(active.tokenRaw) },
+          decodePool: decodePoolState,
+          signature,
+        });
+      }
 
       const record = {
         poolId: active.prepared.poolId,
@@ -748,6 +788,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       notify("Pool transaction confirmed. Verifying the pool on-chain…", "success");
       walletTokens.refresh();
     } catch (err) {
+      // Expired while the wallet was open: nothing was sent. Drop the stale review; the user rebuilds and signs again by choice.
+      if (err?.details?.staleAfterSigning) setPlan(null);
       if (submittedSaved) {
         // The transaction was submitted: keep it as a recovery record and stop offering this plan.
         setPlan(null);

@@ -69,6 +69,20 @@ export function savePoolRecord(record) {
   write(mergePoolRecords([record, ...loadPoolRecords()]));
 }
 
+// For the record that must exist BEFORE a transaction is broadcast: saved, then read back from storage. Throws if storage
+// refused it, so the caller can stop before anything leaves the device.
+export function savePoolRecordDurably(record) {
+  let wrote = true;
+  try {
+    localStorage.setItem(KEY, JSON.stringify(mergePoolRecords([record, ...loadPoolRecords()])));
+  } catch {
+    wrote = false;
+  }
+  const back = loadRawPoolRecords().find((r) => r.poolId === record.poolId && r.owner === record.owner && r.signature === record.signature);
+  if (!wrote || !back) throw new Error("browser storage didn't keep the record");
+  return back;
+}
+
 // Updates fields of one existing record. A patch value of undefined removes that field.
 export function markPoolRecord(poolId, owner, patch) {
   write(
@@ -98,7 +112,7 @@ export async function checkSubmittedRecord(connection, record) {
 }
 
 // status: verified | emptied | submitted | failed | expired | not_found | invalid | error
-export async function verifyPool({ connection, getRaydium, record, owner }) {
+export async function verifyPool({ connection, getRaydium, record, owner, strongVerify = null }) {
   const sdk = await import("@raydium-io/raydium-sdk-v2");
   const programId =
     CLUSTER === "devnet" ? sdk.DEVNET_PROGRAM_ID.CREATE_CPMM_POOL_PROGRAM : sdk.CREATE_CPMM_POOL_PROGRAM;
@@ -177,6 +191,15 @@ export async function verifyPool({ connection, getRaydium, record, owner }) {
     // A pool with no reserves has been fully drained (e.g. after all liquidity was removed).
     if (!(reserves.token > 0 && reserves.sol > 0)) {
       return { status: "emptied", message: "All liquidity has been removed from this pool.", ...base };
+    }
+    // Records saved before submission carry what the reviewed transaction fixed (vaults, mints, LP mint, authority, creator):
+    // those pools must also pass the strong check before they count as verified. Older records are unchanged.
+    if (record.expectedPool && typeof strongVerify === "function") {
+      try {
+        await strongVerify({ connection, programId: programId.toBase58(), expected: { ...record.expectedPool, poolId: record.poolId, lpMint: record.expectedPool.lpMint || record.lpMint, tokenMint: record.mint, wsolMint: WSOL_MINT, solRaw: record.solDeposited }, signature: record.signature });
+      } catch (err) {
+        return { status: err?.details?.mismatch === false ? "error" : "invalid", message: err?.message || "The pool didn't pass the strong on-chain check." };
+      }
     }
     return { status: "verified", ...base };
   } catch (err) {
