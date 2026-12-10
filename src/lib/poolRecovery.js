@@ -64,3 +64,14 @@ export const mayRebuildAfter = (status) => status === "failed" || status === "ex
 
 // The record can be removed from the list only when it is definitely not a live pool attempt.
 export const canForgetRecord = (record, status) => !isRecoveryRecord(record) || mayRebuildAfter(status);
+
+// Whether a record may be called "verified" without (or with) the strong on-chain check. Pure, so the rule is testable.
+//   run                      the record carries the reviewed pool details and a strong verifier is available: run it
+//   blocked-no-verifier      the record carries them but no verifier was supplied: fail closed
+//   blocked-no-expected-pool a Devnet recovery record from this flow without the reviewed pool details: cannot advance
+//   skip                     older / discovered records and every Mainnet record: behaviour unchanged
+export function strongCheckPlan(record, { requireStrong = false, hasStrongVerifier = false } = {}) {
+  if (record?.expectedPool) return hasStrongVerifier ? "run" : "blocked-no-verifier";
+  if (requireStrong && isRecoveryRecord(record)) return "blocked-no-expected-pool";
+  return "skip";
+}

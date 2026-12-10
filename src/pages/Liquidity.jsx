@@ -129,6 +129,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     if (!rec || !v) return;
     // A pool found by on-chain discovery only counts for this launch if this wallet created it.
     if (rec.discovered && rec.poolCreator !== rec.owner) return;
+    // Devnet: a recovery record from this flow without the reviewed pool details can never advance the lifecycle.
+    if (CLUSTER === "devnet" && isRecoveryRecord(rec) && !rec.expectedPool) return;
     if (launch.status === "launch_pending" && v.status === "verified") {
       markLiquidityCreated(launch.wallet, launch.mint, {
         poolId: rec.poolId,
@@ -234,7 +236,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
         owner: publicKey,
         record,
         getRaydium: () => loadRaydium({ connection, publicKey, signAllTransactions }),
-        strongVerify: (args) => verifyPoolStrong({ ...args, decodePool: decodePoolState }),
+        strongVerify: CLUSTER === "devnet" ? (args) => verifyPoolStrong({ ...args, decodePool: decodePoolState }) : null,
+        requireStrong: CLUSTER === "devnet",
       });
       return result;
     },
@@ -650,6 +653,9 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       }
 
       await assertExpectedNetwork(connection);
+      if (CLUSTER === "devnet" && !expectedPoolFromInstructions(active.prepared.built.transaction.instructions, active.prepared.programId)) {
+        throw new StageError("prepare", "The reviewed transaction has no recognisable pool instruction, so it can't be verified afterwards. Nothing was signed or sent.", { submitted: false });
+      }
 
       const labels = {
         signing: "Waiting for your wallet to sign…",
@@ -689,25 +695,30 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
           maxFeeLamports: active.budget ? MAX_NETWORK_FEE_LAMPORTS : null,
           // Saved AND read back before anything is broadcast (signature, pool, blockhash, last valid height, what was reviewed).
           // If storage refuses it, nothing is sent. An unclear send result keeps this record and is reconciled by signature.
-          onBeforeSend: ({ signature: sig, blockhash, lastValidBlockHeight }) => {
-            savePoolRecordDurably(
-              buildSubmittedRecord({
-                prepared: active.prepared,
-                owner: publicKey.toBase58(),
-                cluster: CLUSTER,
-                mint: selected.mint,
-                symbol: selected.symbol,
-                name: selected.name,
-                signature: sig,
-                blockhash,
-                lastValidBlockHeight,
-                expectedPool: expectedPoolFromInstructions(active.prepared.built.transaction.instructions, active.prepared.programId),
-                solRaw: active.solRaw,
-                tokenDeposited: fromRawUnits(active.tokenRaw, active.mintInfo.decimals),
-              })
-            );
-            submittedSaved = true;
-          },
+          onBeforeSend: CLUSTER === "devnet"
+            ? ({ signature: sig, blockhash, lastValidBlockHeight }) => {
+                const expectedPool = expectedPoolFromInstructions(active.prepared.built.transaction.instructions, active.prepared.programId);
+                // Never broadcast a transaction whose pool can't be verified strongly afterwards.
+                if (!expectedPool) throw new Error("the reviewed transaction has no recognisable pool instruction");
+                savePoolRecordDurably(
+                  buildSubmittedRecord({
+                    prepared: active.prepared,
+                    owner: publicKey.toBase58(),
+                    cluster: CLUSTER,
+                    mint: selected.mint,
+                    symbol: selected.symbol,
+                    name: selected.name,
+                    signature: sig,
+                    blockhash,
+                    lastValidBlockHeight,
+                    expectedPool,
+                    solRaw: active.solRaw,
+                    tokenDeposited: fromRawUnits(active.tokenRaw, active.mintInfo.decimals),
+                  })
+                );
+                submittedSaved = true;
+              }
+            : undefined,
           // Saved the moment the wallet-signed transaction is submitted, BEFORE confirmation and
           // verification, so a timeout or failed lookup can never make a possibly-landed pool
           // unrecoverable. It is marked as an unverified recovery record until the chain confirms it.
@@ -723,6 +734,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                   name: selected.name,
                   signature: sig,
                   blockhash,
+                  expectedPool: CLUSTER === "devnet" ? expectedPoolFromInstructions(active.prepared.built.transaction.instructions, active.prepared.programId) : null,
                   solRaw: active.solRaw,
                   tokenDeposited: fromRawUnits(active.tokenRaw, active.mintInfo.decimals),
                 })
@@ -740,9 +752,9 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
 
       setStage("Verifying the pool on-chain…");
       await verifyPoolAccount(connection, active.prepared.poolId, active.prepared.programId, signature);
-      // Strong check BEFORE the record is marked verified or the lifecycle moves: program owner, creator, mints, LP mint,
-      // vault addresses/owners/balances, reserves and LP supply, all against what the reviewed transaction fixed.
-      {
+      // Strong check BEFORE the record is marked verified or the lifecycle moves (Devnet): program owner, creator, AMM config,
+      // mints, LP mint, vault addresses/owners/balances, reserves and LP supply, all against what the reviewed transaction fixed.
+      if (CLUSTER === "devnet") {
         const expectedPool = expectedPoolFromInstructions(active.prepared.built.transaction.instructions, active.prepared.programId);
         if (!expectedPool || expectedPool.poolId !== active.prepared.poolId || expectedPool.lpMint !== active.prepared.lpMint) {
           throw new StageError("verification", "The reviewed transaction doesn't match the pool that was expected. The lifecycle was not advanced.", { submitted: true, signature, mismatch: true });

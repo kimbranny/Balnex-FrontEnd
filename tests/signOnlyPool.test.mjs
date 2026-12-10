@@ -112,7 +112,7 @@ await modified("re-ordered instructions are rejected", () => fakeTx({ ixs: [REVI
 t.ok("the ceiling constant is 10,000", R.signOnlyVerify.length >= 0 && fs.readFileSync("src/lib/computeBudget.js", "utf8").includes("MAX_NETWORK_FEE_LAMPORTS = 10_000"));
 
 // ---- 7. expired blockhash ----
-{ const w = okWallet(); const { conn } = spyConn(); conn.isBlockhashValid = undefined; const c2 = { ...conn };
+{ const w = okWallet();
   const r = await R.signOnlyVerify({ connection: { rpcEndpoint: "x", isBlockhashValid: async () => ({ value: false }) }, transaction: fakeTx(), signTransaction: w, ...base });
   t.ok("expired BEFORE signing: wallet never asked, reported, no retry", r.ok === false && r.failure.kind === "blockhash-expired-before-signing" && w.calls.length === 0); }
 { const w = okWallet(); const { r, touched } = await go(fakeTx(), w, {}, { validAfter: false });

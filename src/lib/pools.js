@@ -8,7 +8,7 @@ import { PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { CLUSTER, WSOL_MINT } from "../config";
 import { fetchPool } from "./raydium";
-import { RECOVERY_SUBMITTED, classifySubmission, describeSubmission } from "./poolRecovery";
+import { RECOVERY_SUBMITTED, classifySubmission, describeSubmission, strongCheckPlan } from "./poolRecovery";
 import { lpAccountView } from "./removeLiquidity";
 
 const KEY = `balnex:pools:v1:${CLUSTER}`;
@@ -112,7 +112,7 @@ export async function checkSubmittedRecord(connection, record) {
 }
 
 // status: verified | emptied | submitted | failed | expired | not_found | invalid | error
-export async function verifyPool({ connection, getRaydium, record, owner, strongVerify = null }) {
+export async function verifyPool({ connection, getRaydium, record, owner, strongVerify = null, requireStrong = false }) {
   const sdk = await import("@raydium-io/raydium-sdk-v2");
   const programId =
     CLUSTER === "devnet" ? sdk.DEVNET_PROGRAM_ID.CREATE_CPMM_POOL_PROGRAM : sdk.CREATE_CPMM_POOL_PROGRAM;
@@ -192,9 +192,13 @@ export async function verifyPool({ connection, getRaydium, record, owner, strong
     if (!(reserves.token > 0 && reserves.sol > 0)) {
       return { status: "emptied", message: "All liquidity has been removed from this pool.", ...base };
     }
-    // Records saved before submission carry what the reviewed transaction fixed (vaults, mints, LP mint, authority, creator):
-    // those pools must also pass the strong check before they count as verified. Older records are unchanged.
-    if (record.expectedPool && typeof strongVerify === "function") {
+    // Records saved before submission carry what the reviewed transaction fixed (vaults, mints, LP mint, authority, creator,
+    // AMM config). They must pass the strong check before they count as verified; with requireStrong (Devnet) a recovery
+    // record from this flow that lacks those details can't be verified at all. Older records and Mainnet are unchanged.
+    const plan = strongCheckPlan(record, { requireStrong, hasStrongVerifier: typeof strongVerify === "function" });
+    if (plan === "blocked-no-verifier") return { status: "error", message: "This pool can't be verified strongly right now, so it isn't marked verified." };
+    if (plan === "blocked-no-expected-pool") return { status: "error", message: "This record has no reviewed pool details, so it can't be verified strongly and isn't marked verified." };
+    if (plan === "run") {
       try {
         await strongVerify({ connection, programId: programId.toBase58(), expected: { ...record.expectedPool, poolId: record.poolId, lpMint: record.expectedPool.lpMint || record.lpMint, tokenMint: record.mint, wsolMint: WSOL_MINT, solRaw: record.solDeposited }, signature: record.signature });
       } catch (err) {

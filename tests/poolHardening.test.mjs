@@ -3,7 +3,7 @@
 // (2) an expired blockhash after signing stops before anything is sent, (3) strong on-chain pool verification before the
 // lifecycle may advance. Plus reload recovery from persisted records.
 import fs from "node:fs";
-import { loadSrc, makeRunner, storage } from "./load.mjs";
+import { loadSrc, makeRunner } from "./load.mjs";
 const CB_SRC = fs.readFileSync("src/lib/computeBudget.js", "utf8").replace(/^export /gm, "");
 const prelude = `const SystemProgram={programId:{toBase58:()=>"11111111111111111111111111111111"}};const PublicKey=class{constructor(s){this.s=s;}toBase58(){return this.s;}};const TransactionMessage={};const VersionedTransaction=class{};\n${CB_SRC}`;
 const R = await loadSrc("lib/txRunner.js", prelude);
@@ -83,8 +83,8 @@ t.ok("ambiguity classifier: timeouts/network/429/5xx ambiguous; simulation/block
 
 // ---- Fix 3: strong pool verification ----
 const OWNER = "CPMMPROG", AUTH = "AUTH", WSOL = "WSOL", TOKEN = "TOKEN";
-const EXP = { creator: "PAYER", authority: AUTH, poolId: "POOL", mintA: WSOL, mintB: TOKEN, lpMint: "LP", vaultA: "VA", vaultB: "VB", tokenMint: TOKEN, wsolMint: WSOL, solRaw: "200000000", tokenRaw: "900000000000000000" };
-const state = (o = {}) => ({ creator: "PAYER", mintA: WSOL, mintB: TOKEN, lpMint: "LP", vaultA: "VA", vaultB: "VB", lpSupplyRaw: 5n, ...o });
+const EXP = { creator: "PAYER", config: "CFG", authority: AUTH, poolId: "POOL", mintA: WSOL, mintB: TOKEN, lpMint: "LP", vaultA: "VA", vaultB: "VB", tokenMint: TOKEN, wsolMint: WSOL, solRaw: "200000000", tokenRaw: "900000000000000000" };
+const state = (o = {}) => ({ creator: "PAYER", config: "CFG", mintA: WSOL, mintB: TOKEN, lpMint: "LP", vaultA: "VA", vaultB: "VB", lpSupplyRaw: 5n, ...o });
 const vaultInfo = { VA: { mint: WSOL, owner: AUTH, tokenAmount: { amount: "200000000" } }, VB: { mint: TOKEN, owner: AUTH, tokenAmount: { amount: "900000000000000000" } } };
 const vconn = (o = {}) => ({ getAccountInfo: async () => (o.noAccount ? null : { owner: key(o.owner || OWNER), data: Buffer.alloc(400) }),
   getParsedAccountInfo: async (pk) => ({ value: { data: { parsed: { info: (o.vaults || vaultInfo)[pk.toBase58()] } } } }),
@@ -96,6 +96,8 @@ const sv = async (conn, expected = EXP, decode = () => state()) => { try { retur
 { const { e } = await sv(vconn(), EXP, () => state({ vaultB: "EVIL" })); t.ok("wrong vault address is rejected", e?.details?.mismatch === true && /vault addresses/.test(e.message)); }
 { const { e } = await sv(vconn(), EXP, () => state({ lpMint: "LPX" })); t.ok("wrong LP mint is rejected", e?.details?.mismatch === true); }
 { const { e } = await sv(vconn(), EXP, () => state({ creator: "OTHER" })); t.ok("wrong creator is rejected", e?.details?.mismatch === true); }
+{ const { e } = await sv(vconn(), EXP, () => state({ config: "OTHERCFG" })); t.ok("a different AMM config is rejected", e?.details?.mismatch === true && /AMM config/.test(e.message)); }
+{ const { e } = await sv(vconn(), { ...EXP, config: undefined }); t.ok("an expectation without the AMM config refuses to verify", e?.details?.mismatch === false); }
 { const { e } = await sv(vconn({ vaults: { ...vaultInfo, VA: { ...vaultInfo.VA, owner: "EVIL" } } })); t.ok("a vault not owned by the pool authority is rejected", e?.details?.mismatch === true && /authority/.test(e.message)); }
 { const { e } = await sv(vconn({ vaults: { ...vaultInfo, VB: { ...vaultInfo.VB, mint: "OTHER" } } })); t.ok("a vault holding the wrong token is rejected", e?.details?.mismatch === true); }
 { const { e } = await sv(vconn({ vaults: { ...vaultInfo, VA: { ...vaultInfo.VA, tokenAmount: { amount: "0" } } } })); t.ok("an empty reserve is rejected", e?.details?.mismatch === true && /empty reserve/.test(e.message)); }
@@ -108,7 +110,7 @@ const sv = async (conn, expected = EXP, decode = () => state()) => { try { retur
 { const c = { ...vconn(), getParsedAccountInfo: async () => { throw new Error("RPC down"); } }; const { e } = await sv(c); t.ok("an RPC failure while reading a vault is 'couldn't verify', not a pass", e?.details?.mismatch === false); }
 { const ix = [{ programId: key("X"), keys: [] }, { programId: key(OWNER), keys: Array.from({ length: 20 }, (_, i) => ({ pubkey: key(`K${i}`) })) }];
   const x = R.expectedPoolFromInstructions(ix, OWNER);
-  t.ok("expected pool is read from the CPMM instruction's accounts (creator 0, authority 2, pool 3, mints 4/5, LP 6, vaults 10/11)", x.creator === "K0" && x.authority === "K2" && x.poolId === "K3" && x.mintA === "K4" && x.mintB === "K5" && x.lpMint === "K6" && x.vaultA === "K10" && x.vaultB === "K11" && R.expectedPoolFromInstructions([], OWNER) === null); }
+  t.ok("expected pool is read from the CPMM instruction's accounts (creator 0, authority 2, pool 3, mints 4/5, LP 6, vaults 10/11)", x.creator === "K0" && x.config === "K1" && x.authority === "K2" && x.poolId === "K3" && x.mintA === "K4" && x.mintB === "K5" && x.lpMint === "K6" && x.vaultA === "K10" && x.vaultB === "K11" && R.expectedPoolFromInstructions([], OWNER) === null); }
 
 // ---- Lifecycle ordering in the page (source guards) ----
 { const page = fs.readFileSync("src/pages/Liquidity.jsx", "utf8");
@@ -116,8 +118,8 @@ const sv = async (conn, expected = EXP, decode = () => state()) => { try { retur
   const iStrong = h.indexOf("await verifyPoolStrong("), iSave = h.indexOf("savePoolRecord(record)"), iLife = h.indexOf("markLiquidityCreated(");
   t.ok("lifecycle advances only AFTER the strong check: verifyPoolStrong < savePoolRecord(verified) < markLiquidityCreated", iStrong > 0 && iStrong < iSave && iSave < iLife);
   t.ok("a failed strong check throws before any lifecycle call (the catch block never marks liquidity_created)", !h.slice(h.lastIndexOf("} catch (err) {")).includes("markLiquidityCreated"));
-  t.ok("the pre-send record is saved through the read-back function and carries lastValidBlockHeight and the expected pool", /onBeforeSend:[\s\S]{0,200}savePoolRecordDurably\(/.test(h) && /lastValidBlockHeight,\s*\n\s*expectedPool:/.test(h));
-  t.ok("the reload verifier is given the strong check", /strongVerify: \(args\) => verifyPoolStrong\(\{ \.\.\.args, decodePool: decodePoolState \}\)/.test(page));
+  t.ok("the pre-send record is saved through the read-back function and carries lastValidBlockHeight and the expected pool", /onBeforeSend: CLUSTER === "devnet"[\s\S]{0,700}savePoolRecordDurably\(/.test(h) && /lastValidBlockHeight,\s*\n\s*expectedPool,/.test(h));
+  t.ok("the reload verifier is given the strong check", /strongVerify: CLUSTER === "devnet" \? \(args\) => verifyPoolStrong\(\{ \.\.\.args, decodePool: decodePoolState \}\) : null/.test(page));
   t.ok("Create Pool's existing controls remain (same button label, one wallet request path)", /Confirm and open wallet/.test(page) && /ONE wallet request/.test(page)); }
 
 // ---- Reload recovery (fake storage; a second module instance = a page reload) ----
@@ -145,6 +147,26 @@ const mkPools = () => loadSrc("lib/pools.js", `const PublicKey = class {}; const
   globalThis.localStorage = bad; let threw = false; try { P.savePoolRecordDurably({ poolId: "P2", owner: "W", cluster: "devnet", mint: "M", signature: "S2" }); } catch { threw = true; } globalThis.localStorage = orig;
   t.ok("storage that refuses the write makes the durable save throw (so nothing is broadcast)", threw); }
 { const src = fs.readFileSync("src/lib/pools.js", "utf8");
-  t.ok("verifyPool applies the strong check to records that carry expectedPool and reports mismatch as invalid", /record\.expectedPool && typeof strongVerify === "function"/.test(src) && /"invalid"/.test(src)); }
+  t.ok("verifyPool applies the strong check to records that carry expectedPool and reports mismatch as invalid", /plan === "run"/.test(src) && /"invalid"/.test(src) && /strongCheckPlan\(record/.test(src)); }
+
+// ---- expectedPool guard: submission and reload lifecycle advancement ----
+{ const RC = await loadSrc("lib/poolRecovery.js");
+  const sub = { recovery: "submitted", signature: "S" }; const withExp = { ...sub, expectedPool: EXP }; const verifiedWithExp = { expectedPool: EXP };
+  t.ok("reload gate: Devnet recovery record WITHOUT expectedPool is blocked", RC.strongCheckPlan(sub, { requireStrong: true, hasStrongVerifier: true }) === "blocked-no-expected-pool");
+  t.ok("reload gate: a record WITH expectedPool must run the strong check", RC.strongCheckPlan(withExp, { requireStrong: true, hasStrongVerifier: true }) === "run" && RC.strongCheckPlan(verifiedWithExp, { hasStrongVerifier: true }) === "run");
+  t.ok("reload gate: expectedPool but no verifier supplied fails closed", RC.strongCheckPlan(withExp, { requireStrong: true, hasStrongVerifier: false }) === "blocked-no-verifier");
+  t.ok("reload gate: Mainnet / older / discovered records are unchanged (skip)", RC.strongCheckPlan(sub, { requireStrong: false, hasStrongVerifier: false }) === "skip" && RC.strongCheckPlan({ discovered: true }, { requireStrong: true, hasStrongVerifier: true }) === "skip" && RC.strongCheckPlan({ poolId: "P" }, { requireStrong: true }) === "skip");
+  const pools = fs.readFileSync("src/lib/pools.js", "utf8");
+  t.ok("verifyPool applies the gate right before returning 'verified'", pools.indexOf("strongCheckPlan(record") > 0 && pools.indexOf("strongCheckPlan(record") < pools.indexOf('return { status: "verified", ...base }') && /blocked-no-expected-pool/.test(pools));
+  const page = fs.readFileSync("src/pages/Liquidity.jsx", "utf8");
+  t.ok("the lifecycle effect also refuses a Devnet recovery record without expectedPool", /CLUSTER === "devnet" && isRecoveryRecord\(rec\) && !rec\.expectedPool\) return;/.test(page));
+  t.ok("submission: the wallet is never opened and nothing is sent without a recognisable pool instruction (Devnet)", /no recognisable pool instruction, so it can't be verified afterwards/.test(page) && /if \(!expectedPool\) throw new Error\("the reviewed transaction has no recognisable pool instruction"\)/.test(page));
+  t.ok("the sign-and-send fallback's record also carries expectedPool on Devnet", /expectedPool: CLUSTER === "devnet" \? expectedPoolFromInstructions/.test(page));
+  t.ok("Mainnet unchanged: pre-send hook, strong block, reload verifier and gate are all Devnet-only", /onBeforeSend: CLUSTER === "devnet"/.test(page) && /if \(CLUSTER === "devnet"\) \{\s*const expectedPool/.test(page) && /strongVerify: CLUSTER === "devnet"/.test(page) && /requireStrong: CLUSTER === "devnet"/.test(page));
+  // merge keeps expectedPool when the verified record (which lacks it) replaces the submitted one
+  const P = await mkPools(); const base = { poolId: "PM", owner: "WM", cluster: "devnet", mint: "MM", signature: "SM", lpMint: "L", createdAt: 1 };
+  P.savePoolRecord({ ...base, recovery: "submitted", expectedPool: EXP }); P.savePoolRecord({ ...base, createdAt: 2 });
+  const merged = P.loadPoolRecords().find((r) => r.poolId === "PM");
+  t.ok("saving the verified record keeps expectedPool from the submitted one (later reloads still strong-verify)", merged.expectedPool?.vaultA === "VA"); }
 
 process.exit(t.done("poolHardening (MOCKED)") ? 1 : 0);

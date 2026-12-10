@@ -1074,12 +1074,12 @@ export function isAmbiguousSendError(err, logs = null) {
 }
 
 // What a CPMM "initialize" instruction fixes about the pool, read from the reviewed transaction's own accounts
-// (account order: 0 creator, 2 pool authority, 3 pool state, 4 mint A, 5 mint B, 6 LP mint, 10 vault A, 11 vault B).
+// (account order: 0 creator, 1 AMM config, 2 pool authority, 3 pool state, 4 mint A, 5 mint B, 6 LP mint, 10 vault A, 11 vault B).
 export function expectedPoolFromInstructions(instructions, programId) {
   const ix = (instructions || []).find((i) => b58(i.programId) === programId && (i.keys || []).length >= 12);
   if (!ix) return null;
   const k = (n) => b58(ix.keys[n].pubkey);
-  return { creator: k(0), authority: k(2), poolId: k(3), mintA: k(4), mintB: k(5), lpMint: k(6), vaultA: k(10), vaultB: k(11) };
+  return { creator: k(0), config: k(1), authority: k(2), poolId: k(3), mintA: k(4), mintB: k(5), lpMint: k(6), vaultA: k(10), vaultB: k(11) };
 }
 
 // Strong check that a pool really exists and is what was reviewed. Throws StageError("verification") otherwise
@@ -1089,7 +1089,7 @@ export function expectedPoolFromInstructions(instructions, programId) {
 export async function verifyPoolStrong({ connection, programId, expected, decodePool, signature = null, attempts = 3, delayMs = 1500 }) {
   const bad = (message, extra = {}) => new StageError("verification", message, { submitted: true, signature, mismatch: true, ...extra });
   const unreadable = (message, cause) => new StageError("verification", message, { submitted: true, signature, mismatch: false, cause });
-  if (!expected?.poolId || !expected?.vaultA || !expected?.vaultB || !expected?.lpMint || !expected?.mintA || !expected?.mintB || typeof decodePool !== "function") {
+  if (!expected?.poolId || !expected?.config || !expected?.vaultA || !expected?.vaultB || !expected?.lpMint || !expected?.mintA || !expected?.mintB || typeof decodePool !== "function") {
     throw unreadable("The expected pool details are incomplete, so the pool can't be verified. The lifecycle was not advanced.");
   }
   let account = null;
@@ -1112,6 +1112,7 @@ export async function verifyPoolStrong({ connection, programId, expected, decode
   if (!state) throw bad("The pool account is too short to be a Raydium CPMM pool.");
   const same = (a, b) => b58(a) === b58(b);
   if (expected.creator && !same(state.creator, expected.creator)) throw bad("The pool's creator isn't the wallet that signed.");
+  if (!same(state.config, expected.config)) throw bad("The pool uses a different AMM config than the one that was reviewed.");
   if (!same(state.mintA, expected.mintA) || !same(state.mintB, expected.mintB)) throw bad("The pool's token mints aren't the reviewed pair.");
   if (expected.tokenMint && expected.wsolMint) {
     const mints = [b58(state.mintA), b58(state.mintB)];
