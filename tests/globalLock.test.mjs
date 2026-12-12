@@ -13,18 +13,20 @@ const sig = (c) => id(c, 88);
 const SIG_POOL = sig("p"), SIG_REM = sig("r"), SIG_ADD = sig("a"), SIG_TOK = sig("t");
 void A;
 
+const facts = (o = {}) => ({ ok: true, poolId: POOL, mint: MINT, lpMint: LP, creator: W1, solReserve: 500n, tokenReserve: 900n, mintSupply: 1000n, stateLpSupply: 1100n, lockedLp: 100n, hasLiquidity: true, drained: false, ...o });
+const drainedFacts = () => facts({ mintSupply: 0n, stateLpSupply: 100n, hasLiquidity: false, drained: true });
 function world() {
   const w = { mints: new Set(), pools: new Map(), txs: new Map(), height: 100, lp: new Map(), down: false, calls: 0, now: 1_000_000 };
   w.chain = {
     mintExists: async (m) => { w.calls++; if (w.down) throw new Error("rpc down"); return w.mints.has(m); },
-    poolInfo: async (p) => { if (w.down) throw new Error("rpc down"); return w.pools.get(p) || { exists: false }; },
+    pool: async (p) => { if (w.down) throw new Error("rpc down"); return w.pools.get(p) || { ok: false, reason: "not_found" }; },
     txCheck: async (s) => { if (w.down) throw new Error("rpc down"); return w.txs.get(s) || { state: "notfound" }; },
     blockHeight: async () => { if (w.down) throw new Error("rpc down"); return w.height; },
     lpBalanceRaw: async (wallet, mint) => { if (w.down) throw new Error("rpc down"); return String(w.lp.get(`${wallet}:${mint}`) ?? "0"); },
   };
   w.store = createMemoryStore();
   w.call = (req) => applyRequest({ store: w.store, chain: w.chain, req: { cluster: "devnet", ...req }, now: () => w.now });
-  w.pools.set(POOL, { exists: true, ownedByCpmm: true, referencesMint: true });
+  w.pools.set(POOL, facts());
   return w;
 }
 const reserve = async (w, wallet = W1, rid = "res-0001-aaaa") => w.call({ action: "acquire", wallet, reservationId: rid });
@@ -42,7 +44,7 @@ const stateOf = async (w) => (await w.call({ action: "status" })).view.state;
   t.ok("1 repeated tokenCreated is idempotent", (await w.call({ action: "tokenCreated", wallet: W1, mint: MINT })).alreadyApplied === true);
   const early = await w.call({ action: "poolRunning", wallet: W1, mint: MINT, poolId: id("Q") });
   t.ok("1 a pool that does not exist is not accepted", !early.ok && early.reason === "pool_not_verified" && (await stateOf(w)) === "TOKEN_CREATED");
-  const wrong = await (async () => { w.pools.set(id("W"), { exists: true, ownedByCpmm: false, referencesMint: true }); return w.call({ action: "poolRunning", wallet: W1, mint: MINT, poolId: id("W") }); })();
+  const wrong = await (async () => { w.pools.set(id("W"), { ok: false, reason: "not_cpmm" }); return w.call({ action: "poolRunning", wallet: W1, mint: MINT, poolId: id("W") }); })();
   t.ok("1 an account not owned by the CPMM program is not accepted", !wrong.ok);
   const p = await w.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: POOL, signature: SIG_POOL, lastValidBlockHeight: 150 });
   t.ok("1 POOL_PENDING recorded (pending is not success)", p.state === "POOL_PENDING");
@@ -98,17 +100,17 @@ const stateOf = async (w) => (await w.call({ action: "status" })).view.state;
 // 7. failed pool creation / 8. pending is not success
 { const w = world(); await toTokenCreated(w);
   await w.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: id("X"), signature: SIG_POOL, lastValidBlockHeight: 150 });
-  w.pools.delete(id("X")); w.pools.set(id("X"), { exists: false });
+  w.pools.set(id("X"), { ok: false, reason: "not_found" });
   t.ok("8 pending transaction with no verdict is NOT treated as success", (await w.call({ action: "reconcile" })).reason === "pool_unverified" && (await stateOf(w)) === "RECOVERY_REQUIRED");
   w.txs.set(SIG_POOL, { state: "failed" });
   const r = await w.call({ action: "reconcile" });
   t.ok("7 the pool transaction failed on-chain -> back to TOKEN_CREATED, token still locked", r.ok && r.state === "TOKEN_CREATED" && (await w.call({ action: "status" })).view.locked);
   t.ok("7 a NEW pool attempt is allowed afterwards", (await w.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: POOL, signature: sig("q"), lastValidBlockHeight: 200 })).state === "POOL_PENDING");
-  const w2 = world(); await toTokenCreated(w2); await w2.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: id("X"), signature: SIG_POOL, lastValidBlockHeight: 150 }); w2.pools.set(id("X"), { exists: false });
+  const w2 = world(); await toTokenCreated(w2); await w2.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: id("X"), signature: SIG_POOL, lastValidBlockHeight: 150 }); w2.pools.set(id("X"), { ok: false, reason: "not_found" });
   t.ok("8 not found and blockhash still valid -> stays pending (it may yet land)", (await w2.call({ action: "reconcile" })).reason === "pool_unverified" && ["POOL_PENDING", "RECOVERY_REQUIRED"].includes(await stateOf(w2)));
   w2.height = 151;
   t.ok("7 not found and blockhash expired -> definitely not created -> TOKEN_CREATED", (await w2.call({ action: "reconcile" })).state === "TOKEN_CREATED");
-  const w3 = world(); await toTokenCreated(w3); w3.pools.set(POOL, { exists: false }); await w3.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: POOL, signature: SIG_POOL });
+  const w3 = world(); await toTokenCreated(w3); w3.pools.set(POOL, { ok: false, reason: "not_found" }); await w3.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: POOL, signature: SIG_POOL });
   t.ok("8 pending with no expiry info never reverts", (await w3.call({ action: "reconcile" })).ok === false && (await w3.call({ action: "status" })).view.locked);
   t.ok("8 pool found on-chain -> POOL_RUNNING via reconcile", (await (async () => { const x = world(); await toTokenCreated(x); await x.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: POOL, signature: SIG_POOL }); return x.call({ action: "reconcile" }); })()).state === "POOL_RUNNING"); }
 
@@ -130,7 +132,7 @@ const stateOf = async (w) => (await w.call({ action: "status" })).view.state;
   t.ok("11 a confirmed transaction that does not touch the pool cannot unlock", !unrelated.ok && unrelated.reason === "removal_transaction_unrelated_to_pool");
   const unread = await (async () => { const x = world(); await toPoolRunning(x); x.txs.set(SIG_REM, { state: "confirmed", touchesPool: true }); x.lpBalanceRaw = null; x.chain.lpBalanceRaw = async () => { throw new Error("rpc"); }; return x.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: SIG_REM, lpMint: LP }); })();
   t.ok("11 LP balance unreadable -> RECOVERY_REQUIRED, never unlocked", !unread.ok && unread.reason === "removal_balance_unreadable" && unread.state === "RECOVERY_REQUIRED"); }
-{ const w = world(); await toPoolRunning(w); w.txs.set(SIG_REM, { state: "confirmed", touchesPool: true }); w.lp.set(`${W1}:${LP}`, 0);
+{ const w = world(); await toPoolRunning(w); w.txs.set(SIG_REM, { state: "confirmed", touchesPool: true }); w.lp.set(`${W1}:${LP}`, 0); w.pools.set(POOL, drainedFacts());
   const pw = world(); await toPoolRunning(pw); pw.lp.set(`${W1}:${LP}`, 0);
   const premature = await pw.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: sig("z"), lpMint: LP });
   t.ok("13 an unknown signature cannot unlock even with zero LP (premature unlock refused)", !premature.ok && (await pw.call({ action: "status" })).view.locked);

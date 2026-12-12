@@ -14,6 +14,8 @@
 // Rules: a state only advances when `chain` independently verifies it; a pending transaction is never success; an error never
 // means "not submitted" (undecidable outcomes keep or enter a locked state); nothing here releases the lock on a refresh,
 // wallet change or timeout, except an EMPTY reservation (no token was ever created) which expires.
+import { evidenceOf } from "./poolEvidence.js";
+
 export const STATES = ["UNLOCKED", "TOKEN_RESERVED", "TOKEN_CREATED", "POOL_PENDING", "POOL_RUNNING", "ADD_LIQUIDITY_PENDING", "REMOVAL_PENDING", "RECOVERY_REQUIRED", "RESOLVED"];
 export const RESERVE_MS = 10 * 60 * 1000;
 export const PENDING_STATES = ["POOL_PENDING", "ADD_LIQUIDITY_PENDING", "REMOVAL_PENDING"];
@@ -44,6 +46,8 @@ export function publicView(record, now = Date.now()) {
     pending: record.pending || null,
     recoveringFrom: record.recoveringFrom || null,
     reservedUntil: record.reservedUntil || null,
+    adopted: Boolean(record.adopted),
+    evidence: record.evidence || null,
     updatedAt: record.updatedAt || null,
     history: (record.history || []).slice(-10),
   };
@@ -109,11 +113,19 @@ async function settle(record, chain, now, action) {
   };
 
   if (kind === "pool") {
-    const pool = await safely(() => chain.poolInfo(pending.poolId, record.mint));
+    const pool = await safely(() => chain.pool(pending.poolId));
     if (pool.error) return stay("chain_unavailable", { detail: String(pool.error.message || pool.error).slice(0, 160) });
-    if (pool.value.exists && pool.value.ownedByCpmm && pool.value.referencesMint) {
-      return { record: move(record, "POOL_RUNNING", action, now, { poolId: pending.poolId, pending: null, recoveringFrom: null, signatures: { ...record.signatures, pool: pending.signature || null } }, "pool verified on-chain"), result: { ok: true, state: "POOL_RUNNING" } };
+    const f = pool.value;
+    if (f?.ok) {
+      // The pool exists and passed the full on-chain check. It must be THIS token's pool and hold liquidity.
+      if (f.mint !== record.mint) return toRecovery("pool_token_mismatch");
+      if (f.hasLiquidity) {
+        return { record: move(record, "POOL_RUNNING", action, now, { poolId: pending.poolId, lpMint: f.lpMint, pending: null, recoveringFrom: null, evidence: evidenceOf(f), signatures: { ...record.signatures, pool: pending.signature || null } }, "pool verified on-chain"), result: { ok: true, state: "POOL_RUNNING" } };
+      }
+      return toRecovery("pool_has_no_liquidity");
     }
+    if (f?.reason === "unreadable") return stay("chain_unavailable", { detail: f.detail });
+    if (f && !["not_found"].includes(f.reason)) return toRecovery(`pool_${f.reason}`); // something is there but it isn't a valid pool for this token
     const tx = await judgeTransaction(chain, pending);
     if (tx.error) return stay("chain_unavailable", { detail: String(tx.error.message || tx.error).slice(0, 160) });
     if (tx.verdict === "failed" || tx.verdict === "expired") {
@@ -138,9 +150,15 @@ async function settle(record, chain, now, action) {
     return { record: move(record, "POOL_RUNNING", action, now, { pending: null, recoveringFrom: null }, `removal ${tx.verdict}`), result: refuse("removal_not_landed", { state: "POOL_RUNNING", outcome: tx.verdict }) };
   }
   if (tx.verdict === "unknown") return toRecovery("removal_unverified");
-  // Confirmed. The unlock needs the transaction to touch the pool AND the remover's LP balance to be read back as zero.
+  // Confirmed. The unlock needs ALL of: the transaction touched the pool, the pool passes the full on-chain check for THIS
+  // token, the remover's balance of the (chain-derived) LP mint is zero, and the LP mint's whole supply is zero (every holder, not
+  // just this wallet, has withdrawn). Anything unreadable or inconsistent keeps the lock.
   if (!tx.touchesPool) return toRecovery("removal_transaction_unrelated_to_pool");
-  const lp = await safely(() => chain.lpBalanceRaw(pending.wallet || record.wallet, pending.lpMint || record.lpMint));
+  const pool = await safely(() => chain.pool(record.poolId));
+  if (pool.error || !pool.value?.ok) return toRecovery("removal_pool_unverified");
+  const f = pool.value;
+  if (f.mint !== record.mint) return toRecovery("pool_token_mismatch");
+  const lp = await safely(() => chain.lpBalanceRaw(pending.wallet || record.wallet, f.lpMint));
   if (lp.error) return toRecovery("removal_balance_unreadable");
   let raw;
   try {
@@ -148,11 +166,15 @@ async function settle(record, chain, now, action) {
   } catch {
     return toRecovery("removal_balance_unreadable");
   }
-  if (raw === 0n) {
-    return { record: move(record, "RESOLVED", action, now, { pending: null, recoveringFrom: null, signatures: { ...record.signatures, removal: pending.signature }, resolvedAt: now }, "removal verified: LP balance is zero"), result: { ok: true, state: "RESOLVED" } };
+  const sigs = { ...record.signatures, removal: pending.signature };
+  if (raw !== 0n) {
+    // A confirmed PARTIAL removal: this wallet still holds LP, so liquidity remains and the lock stays.
+    return { record: move(record, "POOL_RUNNING", action, now, { pending: null, recoveringFrom: null, lpMint: f.lpMint, evidence: evidenceOf(f), signatures: sigs }, "partial removal confirmed; this wallet still holds LP"), result: refuse("liquidity_remains", { state: "POOL_RUNNING" }) };
   }
-  // A confirmed PARTIAL removal: liquidity remains, so the lock stays.
-  return { record: move(record, "POOL_RUNNING", action, now, { pending: null, recoveringFrom: null, signatures: { ...record.signatures, removal: pending.signature } }, "partial removal confirmed; LP remains"), result: refuse("liquidity_remains", { state: "POOL_RUNNING" }) };
+  if (!f.drained) {
+    return { record: move(record, "POOL_RUNNING", action, now, { pending: null, recoveringFrom: null, lpMint: f.lpMint, evidence: evidenceOf(f), signatures: sigs }, `this wallet holds no LP but the pool still has ${f.mintSupply} LP supply held by others`), result: refuse("liquidity_remains_in_pool", { state: "POOL_RUNNING", lpMintSupply: String(f.mintSupply) }) };
+  }
+  return { record: move(record, "RESOLVED", action, now, { pending: null, recoveringFrom: null, lpMint: f.lpMint, evidence: evidenceOf(f), signatures: sigs, resolvedAt: now }, "removal verified: the pool's LP supply is zero"), result: { ok: true, state: "RESOLVED" } };
 }
 
 // Applies one request to the stored record. Returns { record, result, changed }. `record` is the NEW record to store
@@ -206,6 +228,25 @@ export async function transition(record, req, chain, now = Date.now()) {
     return done(move(base, "TOKEN_CREATED", "tokenCreated", now, { wallet: req.wallet, mint: req.mint, reservationId: null, reservedUntil: null, signatures: { ...base.signatures, token: req.signature || null } }, heldByThis ? "mint verified" : "mint verified; adopted into the lock"), { ok: true, state: "TOKEN_CREATED" });
   }
 
+  // ---- register an EXISTING pool (created before the lock existed) ----
+  // `req.proof` is set ONLY by the server after it verified a single-use wallet signature; parseRequest strips it from clients.
+  // Everything recorded comes from the chain: nothing is taken from the request except the wallet and pool address.
+  if (act === "adoptExisting") {
+    if (req.proof !== true || !req.wallet || !req.poolId) return done(record, refuse("not_authorised"));
+    if (record && isLocked(record, now)) return done(record, refuse("locked", { state: record.state, holder: record.wallet || null, mint: record.mint || null }));
+    const pool = await safely(() => chain.pool(req.poolId));
+    if (pool.error) return done(record, unavailable(pool.error));
+    const f = pool.value;
+    if (!f?.ok) return done(record, f?.reason === "unreadable" ? unavailable(f.detail) : refuse("pool_not_verified", { why: f?.reason, detail: f?.detail }));
+    if (f.creator !== req.wallet) return done(record, refuse("not_pool_creator"));
+    const mint = await safely(() => chain.mintExists(f.mint));
+    if (mint.error) return done(record, unavailable(mint.error));
+    if (!mint.value) return done(record, refuse("mint_not_found"));
+    if (!f.hasLiquidity) return done(record, refuse("pool_has_no_liquidity", { evidence: evidenceOf(f) })); // nothing to protect: nothing is written
+    const base = { version: record?.version || 0, history: record?.history || [], signatures: {}, createdAt: now, previous: record ? { mint: record.mint || null, state: record.state } : undefined };
+    return done(move(base, "POOL_RUNNING", "adoptExisting", now, { wallet: req.wallet, mint: f.mint, poolId: req.poolId, lpMint: f.lpMint, evidence: evidenceOf(f), adopted: true, pending: null, recoveringFrom: null }, "existing pool registered; verified on-chain"), { ok: true, state: "POOL_RUNNING", evidence: evidenceOf(f) });
+  }
+
   if (!record || FREE_STATES.includes(record.state) || record.state === "TOKEN_RESERVED") {
     // Anything past token creation needs an existing launch.
     if (act === "interrupted" || act === "reconcile") return done(record, refuse("nothing_to_reconcile", { state: record?.state || "UNLOCKED" }));
@@ -231,8 +272,9 @@ export async function transition(record, req, chain, now = Date.now()) {
     if (record.wallet !== req.wallet || !same(record.mint, req.mint) || !req.signature) return done(record, refuse("bad_request", { state: record.state }));
     if (record.state === target && record.pending?.signature === req.signature) return done(record, { ok: true, state: target, alreadyApplied: true });
     if (record.state !== needFrom) return done(record, refuse("illegal_transition", { state: record.state, wanted: target }));
-    const pending = { kind, signature: req.signature, poolId: req.poolId || record.poolId || null, lpMint: req.lpMint || record.lpMint || null, wallet: req.wallet, lastValidBlockHeight: Number.isFinite(req.lastValidBlockHeight) ? req.lastValidBlockHeight : null, at: now };
-    return done(move(record, target, act, now, { pending, ...(pending.poolId ? { poolId: pending.poolId } : {}), ...(pending.lpMint ? { lpMint: pending.lpMint } : {}) }), { ok: true, state: target });
+    const pending = { kind, signature: req.signature, poolId: kind === "pool" ? req.poolId || null : record.poolId || null, lpMint: record.lpMint || null, wallet: req.wallet, lastValidBlockHeight: Number.isFinite(req.lastValidBlockHeight) ? req.lastValidBlockHeight : null, at: now };
+    // The LP mint is NEVER taken from a request: it is stored only after it is derived and verified from the pool account.
+    return done(move(record, target, act, now, { pending, ...(kind === "pool" && pending.poolId ? { poolId: pending.poolId } : {}) }), { ok: true, state: target });
   }
 
   // ---- pool verified (also the path for a pool found on reload) ----
@@ -240,17 +282,20 @@ export async function transition(record, req, chain, now = Date.now()) {
     if (record.state === "POOL_RUNNING" && record.poolId === req.poolId) return done(record, { ok: true, state: "POOL_RUNNING", alreadyApplied: true });
     if (!["TOKEN_CREATED", "POOL_PENDING", "RECOVERY_REQUIRED"].includes(record.state) || record.wallet !== req.wallet || !same(record.mint, req.mint) || !req.poolId) return done(record, refuse("illegal_transition", { state: record.state, wanted: "POOL_RUNNING" }));
     if (record.state === "RECOVERY_REQUIRED" && record.recoveringFrom !== "POOL_PENDING") return done(record, refuse("illegal_transition", { state: record.state }));
-    const pool = await safely(() => chain.poolInfo(req.poolId, record.mint));
+    const pool = await safely(() => chain.pool(req.poolId));
     if (pool.error) return done(record, unavailable(pool.error));
-    if (!(pool.value.exists && pool.value.ownedByCpmm && pool.value.referencesMint)) return done(record, refuse("pool_not_verified", { state: record.state }));
-    return done(move(record, "POOL_RUNNING", "poolRunning", now, { poolId: req.poolId, lpMint: req.lpMint || record.lpMint || null, pending: null, recoveringFrom: null, signatures: { ...record.signatures, ...(record.pending?.signature ? { pool: record.pending.signature } : {}) } }, "pool verified on-chain"), { ok: true, state: "POOL_RUNNING" });
+    const f = pool.value;
+    if (!f?.ok) return done(record, f?.reason === "unreadable" ? unavailable(f.detail) : refuse("pool_not_verified", { state: record.state, why: f?.reason }));
+    if (f.mint !== record.mint) return done(record, refuse("pool_token_mismatch", { state: record.state }));
+    if (!f.hasLiquidity) return done(record, refuse("pool_has_no_liquidity", { state: record.state }));
+    return done(move(record, "POOL_RUNNING", "poolRunning", now, { poolId: req.poolId, lpMint: f.lpMint, evidence: evidenceOf(f), pending: null, recoveringFrom: null, signatures: { ...record.signatures, ...(record.pending?.signature ? { pool: record.pending.signature } : {}) } }, "pool verified on-chain"), { ok: true, state: "POOL_RUNNING" });
   }
 
   // ---- removal verified: the only way to RESOLVED with liquidity ----
   if (act === "removalVerified") {
     if (record.state === "POOL_RUNNING") {
       if (record.wallet !== req.wallet || !same(record.mint, req.mint) || !req.signature) return done(record, refuse("bad_request", { state: record.state }));
-      const staged = move(record, "REMOVAL_PENDING", "removalVerified", now, { pending: { kind: "removal", signature: req.signature, poolId: record.poolId, lpMint: req.lpMint || record.lpMint, wallet: req.wallet, lastValidBlockHeight: Number.isFinite(req.lastValidBlockHeight) ? req.lastValidBlockHeight : null, at: now } });
+      const staged = move(record, "REMOVAL_PENDING", "removalVerified", now, { pending: { kind: "removal", signature: req.signature, poolId: record.poolId, lpMint: record.lpMint || null, wallet: req.wallet, lastValidBlockHeight: Number.isFinite(req.lastValidBlockHeight) ? req.lastValidBlockHeight : null, at: now } });
       const out = await settle(staged, chain, now, "removalVerified");
       // A refusal that left the staged (pending/recovery) record in place is kept so the evidence is not lost.
       return done(out.record, out.result);
