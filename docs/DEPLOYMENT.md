@@ -86,3 +86,15 @@ Only the exact value `VITE_SOLANA_CLUSTER=mainnet` selects Mainnet; anything els
 `VITE_SOLANA_RPC` must be https (or http on localhost) or it is ignored with a notice. Before every transaction the RPC's genesis hash
 is compared with the configured cluster: a different cluster always blocks; if it can't be checked, Devnet continues but **Mainnet blocks**
 (nothing is sent). Phantom's own network setting can't be read by the site, so it can't be checked.
+
+## Global single-token lifecycle lock (Devnet)
+
+`/api/lifecycle-lock` keeps ONE shared record so only one token launch is active at a time, across wallets, browsers and devices.
+It needs a shared Redis, provisioned in Vercel (Upstash Redis or Vercel KV), with these SERVER-SIDE environment variables
+(no `VITE_` prefix; never put them in the frontend):
+
+- `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL` and `KV_REST_API_TOKEN`)
+- `SOLANA_RPC_URL_DEVNET` (optional; the server verifies mints, pools and removals itself; defaults to the public Devnet RPC)
+
+Without the store, new Devnet launches are refused (the lock fails closed). Mainnet is not locked by this service.
+Limitation: requests are same-origin only and are not wallet-signed, so the lock protects BALNEX's own app and API, not the chain.

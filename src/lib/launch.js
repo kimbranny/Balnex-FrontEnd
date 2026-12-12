@@ -14,6 +14,7 @@ import { useConnection } from "@solana/wallet-adapter-react";
 import { PublicKey } from "@solana/web3.js";
 import { useEffect, useMemo, useState } from "react";
 import { CLUSTER } from "../config";
+import { reportLock } from "./lifecycleClient";
 
 const KEY = `balnex:launches:v1:${CLUSTER}`;
 const EVENT = "balnex:launches-changed";
@@ -97,6 +98,8 @@ export function startLaunch({ wallet, mint, name, symbol, signature, decimals })
   };
   const rest = read().filter((r) => !(r.wallet === wallet && r.mint === mint));
   write([launch, ...rest]);
+  // Global lock: the server verifies the mint on-chain before it records TOKEN_CREATED.
+  reportLock("tokenCreated", { wallet, mint, signature });
   return { ok: true, launch };
 }
 
@@ -116,12 +119,16 @@ function update(wallet, mint, patch, onlyFrom = ["launch_pending"]) {
 // Pool + initial liquidity verified on-chain. The wallet STAYS locked: the same record is
 // updated in place (never a second record) and only liquidity removal unlocks it.
 export function markLiquidityCreated(wallet, mint, details = {}) {
+  // Global lock: the server re-verifies the pool on-chain; this report cannot advance it by itself.
+  reportLock("poolRunning", { wallet, mint, poolId: details.poolId, lpMint: details.lpMint });
   return update(wallet, mint, { status: "liquidity_created", poolType: "Raydium CPMM", ...details, liquidityCreatedAt: Date.now() });
 }
 
 // Call ONLY after a removal transaction is confirmed on-chain and the wallet's LP position
 // for the pool has been read back as zero (or the pool is verifiably empty).
 export function markLiquidityRemoved(wallet, mint, removalSignature, extra = {}) {
+  // Global lock: only released if the server itself confirms the transaction and reads the LP balance as zero.
+  if (removalSignature) reportLock("removalVerified", { wallet, mint, signature: removalSignature, lpMint: extra.lpMint });
   return update(
     wallet,
     mint,
@@ -132,6 +139,7 @@ export function markLiquidityRemoved(wallet, mint, removalSignature, extra = {})
 
 // Abandoning is only possible before a pool exists.
 export function abandonLaunch(wallet, mint, extra = {}) {
+  reportLock("abandon", { wallet, mint });
   return update(wallet, mint, { status: "abandoned", abandonedAt: Date.now(), ...extra }, ["launch_pending"]);
 }
 
@@ -165,6 +173,11 @@ export function useActiveLaunch(wallet) {
   }, []);
 
   const launch = useMemo(() => getActiveLaunch(wallet), [wallet, version]);
+
+  // Global lock: ask the server to reconcile any pending/interrupted operation against Devnet (a no-op when there is none).
+  useEffect(() => {
+    if (launch?.mint) reportLock("reconcile", {});
+  }, [launch?.mint, launch?.status]);
 
   // Chain check: a pending launch whose mint definitively doesn't exist can't be continued.
   // Only released if the record is old enough to rule out RPC lag; RPC errors keep the lock.

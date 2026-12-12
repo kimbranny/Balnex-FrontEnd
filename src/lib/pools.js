@@ -10,6 +10,7 @@ import { CLUSTER, WSOL_MINT } from "../config";
 import { fetchPool } from "./raydium";
 import { RECOVERY_SUBMITTED, classifySubmission, describeSubmission, strongCheckPlan } from "./poolRecovery";
 import { lpAccountView } from "./removeLiquidity";
+import { reportLock } from "./lifecycleClient";
 
 const KEY = `balnex:pools:v1:${CLUSTER}`;
 
@@ -80,6 +81,8 @@ export function savePoolRecordDurably(record) {
   }
   const back = loadRawPoolRecords().find((r) => r.poolId === record.poolId && r.owner === record.owner && r.signature === record.signature);
   if (!wrote || !back) throw new Error("browser storage didn't keep the record");
+  // Global lock: POOL_PENDING (a pending transaction, never success). Best effort and non-blocking: this does not touch signing.
+  reportLock("poolPending", { wallet: record.owner, mint: record.mint, poolId: record.poolId, signature: record.signature, lastValidBlockHeight: record.lastValidBlockHeight ?? undefined });
   return back;
 }
 

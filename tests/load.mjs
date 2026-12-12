@@ -16,7 +16,11 @@ export const storage = store;
 let n = 0;
 export async function loadSrc(file, prelude = "") {
   const src = fs.readFileSync(path.resolve("src", file), "utf8");
-  const code = prelude + "\n" + src
+  // Modules that report to the global lifecycle lock get a recording stub (globalThis.__lockReports) unless the prelude or the
+  // module itself defines reportLock, so no test ever reaches a real network.
+  const stub = /\breportLock\(/.test(src) && !/function reportLock|reportLock\s*=/.test(src + prelude)
+    ? "const reportLock = (...a) => { (globalThis.__lockReports ||= []).push(a); return Promise.resolve({ ok: true }); };\n" : "";
+  const code = stub + prelude + "\n" + src
     .replace(/import\s*\{[^}]*\}\s*from\s*"\.\.\/config";?/g, 'const CLUSTER = "devnet";')
     .replace(/^import .*$/gm, "");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "balnex-test-"));

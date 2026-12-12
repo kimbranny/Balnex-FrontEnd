@@ -23,6 +23,7 @@ import { useWalletTokens } from "./lib/useWalletTokens";
 import Liquidity from "./pages/Liquidity";
 import LaunchCard from "./components/LaunchCard";
 import { getActiveLaunch, startLaunch, useActiveLaunch } from "./lib/launch";
+import { acquireGlobalLock, releaseReservation } from "./lib/lifecycleClient";
 import { createMetadataInstruction, readMetadata } from "./lib/metadata";
 import { dataUrlToImage, markUploadUsed, metadataDropProblem, prepareMetadata, validateImage, verifyTokenMetadata } from "./lib/tokenMetadata";
 import { MAX_NAME_BYTES, MAX_SYMBOL_BYTES } from "./lib/metadataCodec";
@@ -365,6 +366,23 @@ export default function App() {
     if (creatingRef.current) return;
     creatingRef.current = true;
 
+    // Global single-token lock (Devnet): taken BEFORE anything is built, uploaded or signed. If another launch is
+    // unresolved, or the shared lock can't be reached, nothing starts.
+    let lockHeld = false;
+    try {
+      const lock = await acquireGlobalLock(publicKey.toBase58());
+      if (!lock.ok) {
+        creatingRef.current = false;
+        notify(lock.message, "error");
+        return;
+      }
+      lockHeld = lock.enforced === true;
+    } catch {
+      creatingRef.current = false;
+      notify("The shared launch lock couldn't be checked, so a new launch wasn't started.", "error");
+      return;
+    }
+
     setIsCreating(true);
     setCreateError("");
     setUploadFailed(false);
@@ -637,6 +655,9 @@ export default function App() {
       const message = error?.details?.preformatted || error?.details?.networkMismatch ? error.message : friendlyError(error);
       setCreateError(message);
       notify(message, "error");
+      // Give the reservation back ONLY when no creation transaction could have landed. If one may have, the lock stays
+      // (it expires on its own only while empty) until the attempt is settled.
+      if (lockHeld && !getUnresolvedAttempt(publicKey.toBase58())) releaseReservation();
     } finally {
       creatingRef.current = false;
       setIsCreating(false);

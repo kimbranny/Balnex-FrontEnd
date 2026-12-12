@@ -17,6 +17,7 @@
 //   failed     landed with an on-chain error: nothing was withdrawn.                       (safe to retry)
 //   expired    blockhash expired and the transaction never landed.                         (safe to retry)
 import { CLUSTER } from "../config";
+import { reportLock } from "./lifecycleClient";
 import { base58Encode, isDefiniteSubmissionRejection, isUserRejection, withTimeout } from "./tokenCreation";
 
 export const REMOVE_SLIPPAGE_OPTIONS = [0.5, 1, 3];
@@ -161,6 +162,8 @@ export const getRemoveAttemptToShow = (wallet, poolId) => {
 };
 
 export function saveRemoveAttempt(attempt) {
+  // Global lock: REMOVAL_PENDING (a pending transaction, never success). Best effort; the server verifies the outcome itself.
+  if (attempt?.signature) reportLock("removalPending", { wallet: attempt.wallet, mint: attempt.mint, poolId: attempt.poolId, lpMint: attempt.lpMint, signature: attempt.signature });
   writeRemoves([attempt, ...readRemoves().filter((r) => !(r.wallet === attempt.wallet && r.poolId === attempt.poolId))]);
 }
 
