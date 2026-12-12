@@ -25,7 +25,8 @@ function world() {
     lpBalanceRaw: async (wallet, mint) => { if (w.down) throw new Error("rpc down"); return String(w.lp.get(`${wallet}:${mint}`) ?? "0"); },
   };
   w.store = createMemoryStore();
-  w.call = (req) => applyRequest({ store: w.store, chain: w.chain, req: { cluster: "devnet", ...req }, now: () => w.now });
+  // These tests exercise the STATE MACHINE and the atomic store; authorisation is covered in lockAuth.test.mjs, so the server's proof flag is set here.
+  w.call = (req) => applyRequest({ store: w.store, chain: w.chain, req: { cluster: "devnet", proof: true, ...req }, now: () => w.now });
   w.pools.set(POOL, facts());
   return w;
 }
@@ -68,7 +69,7 @@ const stateOf = async (w) => (await w.call({ action: "status" })).view.state;
   // a store that makes CAS lose on purpose: the request retries against the new record and then refuses
   const store = createMemoryStore(); let first = true; const orig = store.setIfAbsent;
   store.setIfAbsent = async (k, v) => { if (first) { first = false; await orig(k, JSON.stringify({ version: 1, state: "TOKEN_CREATED", wallet: W2, mint: MINT2, history: [], signatures: {} })); return false; } return orig(k, v); };
-  const r = await applyRequest({ store, chain: w.chain, req: { cluster: "devnet", action: "acquire", wallet: W1, reservationId: "res-9999-yyyy" }, now: () => w.now });
+  const r = await applyRequest({ store, chain: w.chain, req: { cluster: "devnet", proof: true, action: "acquire", wallet: W1, reservationId: "res-9999-yyyy" }, now: () => w.now });
   t.ok("3 losing the atomic write re-reads and refuses (never overwrites)", !r.ok && r.reason === "locked" && JSON.parse(store.map.values().next().value).wallet === W2);
   const mem = createMemoryStore(); mem.compareAndSet = async () => false; await mem.setIfAbsent("balnex:global-lifecycle-lock:v1:devnet", JSON.stringify({ version: 1, state: "TOKEN_CREATED", wallet: W2, mint: MINT, history: [], signatures: {} }));
   const spin = await applyRequest({ store: mem, chain: w.chain, req: { cluster: "devnet", action: "reconcile" }, now: () => w.now, maxTries: 3 });
@@ -110,9 +111,9 @@ const stateOf = async (w) => (await w.call({ action: "status" })).view.state;
   t.ok("8 not found and blockhash still valid -> stays pending (it may yet land)", (await w2.call({ action: "reconcile" })).reason === "pool_unverified" && ["POOL_PENDING", "RECOVERY_REQUIRED"].includes(await stateOf(w2)));
   w2.height = 151;
   t.ok("7 not found and blockhash expired -> definitely not created -> TOKEN_CREATED", (await w2.call({ action: "reconcile" })).state === "TOKEN_CREATED");
-  const w3 = world(); await toTokenCreated(w3); w3.pools.set(POOL, { ok: false, reason: "not_found" }); await w3.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: POOL, signature: SIG_POOL });
+  const w3 = world(); await toTokenCreated(w3); w3.pools.set(POOL, { ok: false, reason: "not_found" }); await w3.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: POOL, signature: SIG_POOL, lastValidBlockHeight: 150 });
   t.ok("8 pending with no expiry info never reverts", (await w3.call({ action: "reconcile" })).ok === false && (await w3.call({ action: "status" })).view.locked);
-  t.ok("8 pool found on-chain -> POOL_RUNNING via reconcile", (await (async () => { const x = world(); await toTokenCreated(x); await x.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: POOL, signature: SIG_POOL }); return x.call({ action: "reconcile" }); })()).state === "POOL_RUNNING"); }
+  t.ok("8 pool found on-chain -> POOL_RUNNING via reconcile", (await (async () => { const x = world(); await toTokenCreated(x); await x.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: POOL, signature: SIG_POOL, lastValidBlockHeight: 150 }); return x.call({ action: "reconcile" }); })()).state === "POOL_RUNNING"); }
 
 // 9. interrupted removal / 10. verified removal / 11. failed verification
 { const w = await (async () => { const x = world(); await toPoolRunning(x); x.lp.set(`${W1}:${LP}`, 500); return x; })();
@@ -120,39 +121,39 @@ const stateOf = async (w) => (await w.call({ action: "status" })).view.state;
   t.ok("9 interrupted -> RECOVERY_REQUIRED, evidence kept", (await w.call({ action: "interrupted" })).state === "RECOVERY_REQUIRED" && (await w.call({ action: "status" })).view.pending.signature === SIG_REM && (await w.call({ action: "status" })).view.recoveringFrom === "REMOVAL_PENDING");
   t.ok("9 the lock is still held during recovery", !(await reserve(w, W2, "res-3333-llll")).ok);
   t.ok("9 refresh/wallet change cannot unlock it", !(await reserve(w, W2, "res-3434-mmmm")).ok && (await stateOf(w)) === "RECOVERY_REQUIRED");
-  const prem = await w.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: SIG_REM, lpMint: LP });
+  const prem = await w.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: SIG_REM, lpMint: LP, lastValidBlockHeight: 300 });
   t.ok("11 removal signature unknown to the chain -> NOT verified, stays RECOVERY_REQUIRED", !prem.ok && prem.reason === "removal_unverified" && (await stateOf(w)) === "RECOVERY_REQUIRED");
-  w.txs.set(SIG_REM, { state: "confirmed", touchesPool: true });
+  w.txs.set(SIG_REM, { state: "finalized", touchesPool: true });
   const partial = await w.call({ action: "reconcile" });
   t.ok("11 confirmed but LP balance still > 0 -> NOT unlocked (partial removal), back to POOL_RUNNING", !partial.ok && partial.reason === "liquidity_remains" && (await stateOf(w)) === "POOL_RUNNING" && (await w.call({ action: "status" })).view.locked);
   w.lp.set(`${W1}:${LP}`, 0);
   const none = await w.call({ action: "reconcile" });
   t.ok("12 reconcile with nothing pending is refused, not a free unlock", !none.ok && none.reason === "nothing_to_reconcile");
-  const unrelated = await (async () => { const x = world(); await toPoolRunning(x); x.txs.set(SIG_REM, { state: "confirmed", touchesPool: false }); x.lp.set(`${W1}:${LP}`, 0); return x.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: SIG_REM, lpMint: LP }); })();
+  const unrelated = await (async () => { const x = world(); await toPoolRunning(x); x.txs.set(SIG_REM, { state: "finalized", touchesPool: false }); x.lp.set(`${W1}:${LP}`, 0); return x.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: SIG_REM, lpMint: LP, lastValidBlockHeight: 300 }); })();
   t.ok("11 a confirmed transaction that does not touch the pool cannot unlock", !unrelated.ok && unrelated.reason === "removal_transaction_unrelated_to_pool");
-  const unread = await (async () => { const x = world(); await toPoolRunning(x); x.txs.set(SIG_REM, { state: "confirmed", touchesPool: true }); x.lpBalanceRaw = null; x.chain.lpBalanceRaw = async () => { throw new Error("rpc"); }; return x.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: SIG_REM, lpMint: LP }); })();
+  const unread = await (async () => { const x = world(); await toPoolRunning(x); x.txs.set(SIG_REM, { state: "finalized", touchesPool: true }); x.lpBalanceRaw = null; x.chain.lpBalanceRaw = async () => { throw new Error("rpc"); }; return x.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: SIG_REM, lpMint: LP, lastValidBlockHeight: 300 }); })();
   t.ok("11 LP balance unreadable -> RECOVERY_REQUIRED, never unlocked", !unread.ok && unread.reason === "removal_balance_unreadable" && unread.state === "RECOVERY_REQUIRED"); }
-{ const w = world(); await toPoolRunning(w); w.txs.set(SIG_REM, { state: "confirmed", touchesPool: true }); w.lp.set(`${W1}:${LP}`, 0); w.pools.set(POOL, drainedFacts());
+{ const w = world(); await toPoolRunning(w); w.txs.set(SIG_REM, { state: "finalized", touchesPool: true }); w.lp.set(`${W1}:${LP}`, 0); w.pools.set(POOL, drainedFacts());
   const pw = world(); await toPoolRunning(pw); pw.lp.set(`${W1}:${LP}`, 0);
-  const premature = await pw.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: sig("z"), lpMint: LP });
+  const premature = await pw.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: sig("z"), lpMint: LP, lastValidBlockHeight: 300 });
   t.ok("13 an unknown signature cannot unlock even with zero LP (premature unlock refused)", !premature.ok && (await pw.call({ action: "status" })).view.locked);
-  const swap = await pw.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: SIG_REM, lpMint: LP });
+  const swap = await pw.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: SIG_REM, lpMint: LP, lastValidBlockHeight: 300 });
   t.ok("13 a different signature cannot replace the recorded evidence", !swap.ok && (await pw.call({ action: "status" })).view.pending.signature === sig("z"));
-  const ok = await w.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: SIG_REM, lpMint: LP });
+  const ok = await w.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: SIG_REM, lpMint: LP, lastValidBlockHeight: 300 });
   t.ok("10 confirmed + touches pool + LP read back as zero -> RESOLVED", ok.ok && ok.state === "RESOLVED");
   t.ok("10 the lock is free and a new launch can start", !(await w.call({ action: "status" })).view.locked && (await reserve(w, W2, "res-4444-nnnn")).ok);
   t.ok("10 evidence is preserved in history", JSON.stringify(w.store.map.values().next().value).includes("removal verified")); }
 { const w = world(); await toPoolRunning(w); await w.call({ action: "removalPending", wallet: W1, mint: MINT, poolId: POOL, lpMint: LP, signature: SIG_REM, lastValidBlockHeight: 300 }); w.txs.set(SIG_REM, { state: "failed" });
   const f = await w.call({ action: "reconcile" });
   t.ok("11 removal failed on-chain -> POOL_RUNNING, still locked, nothing released", !f.ok && f.state === "POOL_RUNNING" && (await w.call({ action: "status" })).view.locked); }
-{ const w = world(); await toPoolRunning(w); w.txs.set(SIG_ADD, { state: "confirmed" }); await w.call({ action: "addPending", wallet: W1, mint: MINT, signature: SIG_ADD });
+{ const w = world(); await toPoolRunning(w); w.txs.set(SIG_ADD, { state: "confirmed" }); await w.call({ action: "addPending", wallet: W1, mint: MINT, signature: SIG_ADD, lastValidBlockHeight: 150 });
   t.ok("add-liquidity pending then verified -> POOL_RUNNING (lock kept)", (await stateOf(w)) === "ADD_LIQUIDITY_PENDING" && (await w.call({ action: "reconcile" })).state === "POOL_RUNNING"); }
 
 // 14. backend failure / unavailable network
 { const w = world(); await toPoolRunning(w); await w.call({ action: "removalPending", wallet: W1, mint: MINT, poolId: POOL, lpMint: LP, signature: SIG_REM, lastValidBlockHeight: 300 }); w.down = true;
   const r = await w.call({ action: "reconcile" });
   t.ok("14 Devnet unreachable: no state change, lock kept, outcome 'chain_unavailable' (never 'not sent')", !r.ok && r.reason === "chain_unavailable" && (await stateOf(w)) === "REMOVAL_PENDING");
-  const v = await w.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: SIG_REM, lpMint: LP });
+  const v = await w.call({ action: "removalVerified", wallet: W1, mint: MINT, signature: SIG_REM, lpMint: LP, lastValidBlockHeight: 300 });
   t.ok("14 verification with the chain down cannot unlock", !v.ok && (await w.call({ action: "status" })).view.locked);
   const x = world(); await reserve(x); x.down = true;
   t.ok("14 token verification with the chain down does not advance", (await x.call({ action: "tokenCreated", wallet: W1, mint: MINT })).reason === "chain_unavailable" && (await stateOf(x)) === "TOKEN_RESERVED"); }
@@ -170,7 +171,7 @@ function fakeRes() { return { headers: {}, setHeader(k, v) { this.headers[k] = v
   t.ok("15 a duplicate acquire (same reservation id) is idempotent, one lock", a.ok && b.ok && (await stateOf(w)) === "TOKEN_RESERVED");
   w.mints.add(MINT); const [c, d] = await Promise.all([w.call({ action: "tokenCreated", wallet: W1, mint: MINT, signature: SIG_TOK }), w.call({ action: "tokenCreated", wallet: W1, mint: MINT, signature: SIG_TOK })]);
   t.ok("15 duplicate tokenCreated requests end in one TOKEN_CREATED", c.ok && d.ok && JSON.parse(w.store.map.values().next().value).history.filter((h) => h.to === "TOKEN_CREATED").length === 1);
-  const [e, f] = await Promise.all([w.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: POOL, signature: SIG_POOL }), w.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: POOL, signature: SIG_POOL })]);
+  const [e, f] = await Promise.all([w.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: POOL, signature: SIG_POOL, lastValidBlockHeight: 150 }), w.call({ action: "poolPending", wallet: W1, mint: MINT, poolId: POOL, signature: SIG_POOL, lastValidBlockHeight: 150 })]);
   t.ok("15 duplicate pending reports are idempotent", e.ok && f.ok && (await stateOf(w)) === "POOL_PENDING");
   const bad = await w.call({ action: "removalPending", wallet: W1, mint: MINT, signature: SIG_REM });
   t.ok("15 illegal edges are refused (removal before a pool exists)", !bad.ok && bad.reason === "illegal_transition");

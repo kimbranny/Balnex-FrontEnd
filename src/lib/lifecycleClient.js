@@ -109,3 +109,28 @@ export function reportLock(action, fields = {}, opts) {
     return res;
   });
 }
+
+const toBase64 = (bytes) => {
+  let text = "";
+  for (const b of bytes) text += String.fromCharCode(b);
+  return btoa(text);
+};
+
+// The signed flow every lifecycle-changing action now needs: ask the server for a single-use challenge covering exactly this
+// action and these resources, have the wallet sign that text with signMessage (a message, never a transaction), then send the
+// request with the nonce and signature. Fails closed: a declined or failed signature sends nothing.
+// `signMessage` is the wallet adapter's (Uint8Array in, Uint8Array or { signature } out). Not wired into the pages yet.
+export async function signedLockRequest(action, { wallet, signMessage, ...fields }, opts) {
+  if (!lockEnforced()) return { ok: true, enforced: false };
+  if (typeof signMessage !== "function" || !wallet) return { ok: false, reason: "wallet_cannot_sign", message: "This wallet can't sign messages, so the launch lock can't be updated." };
+  const challenge = await lockRequest({ action: "challenge", forAction: action, wallet, ...fields }, opts);
+  if (!challenge.ok || !challenge.message || !challenge.nonce) return { ok: false, reason: challenge.reason || "unavailable", detail: challenge.detail };
+  let signature;
+  try {
+    const out = await signMessage(new TextEncoder().encode(challenge.message));
+    signature = toBase64(out?.signature || out);
+  } catch {
+    return { ok: false, reason: "signature_declined" };
+  }
+  return lockRequest({ action, wallet, ...fields, nonce: challenge.nonce, proofSignature: signature }, opts);
+}

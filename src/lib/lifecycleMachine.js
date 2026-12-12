@@ -20,6 +20,13 @@ export const STATES = ["UNLOCKED", "TOKEN_RESERVED", "TOKEN_CREATED", "POOL_PEND
 export const RESERVE_MS = 10 * 60 * 1000;
 export const PENDING_STATES = ["POOL_PENDING", "ADD_LIQUIDITY_PENDING", "REMOVAL_PENDING"];
 export const FREE_STATES = ["UNLOCKED", "RESOLVED"];
+// Every action that changes or reports lifecycle state needs a wallet-signed, single-use authorisation (checked by the server,
+// which then sets req.proof; the machine refuses these actions without it). `reconcile` is the one exception: it takes NO
+// caller-supplied evidence and can only apply what the chain proves about evidence that was already authorised and recorded.
+export const SIGNED_ACTIONS = ["acquire", "release", "tokenCreated", "abandon", "poolPending", "poolRunning", "addPending", "removalPending", "removalVerified", "interrupted", "adoptExisting"];
+// A pending record must carry the last block height its transaction can land in. A claim further ahead than a real blockhash
+// can be (150 blocks of life, plus slack) is refused, so evidence can't be made to "never expire".
+export const MAX_BLOCKS_AHEAD = 300;
 const HISTORY_MAX = 40;
 
 const PENDING_FOR = { pool: "POOL_PENDING", add: "ADD_LIQUIDITY_PENDING", removal: "REMOVAL_PENDING" };
@@ -76,25 +83,42 @@ async function safely(fn) {
 }
 
 // What the chain says about a pending transaction: "confirmed" | "failed" | "expired" (never landed, can't land) | "unknown".
-async function judgeTransaction(chain, pending) {
+// With { final: true } (the unlock decision) a landed transaction only counts once it is FINALIZED; before that: "unfinalized".
+// Expiry is judged on the FINALIZED block height, so no fork can still include a transaction declared expired.
+async function judgeTransaction(chain, pending, { final = false } = {}) {
   const sig = pending?.signature;
   if (!sig) return { verdict: "unknown", why: "no signature recorded" };
+  const landed = (check) => {
+    if (final && check.state !== "finalized") return { verdict: "unfinalized" };
+    return { verdict: "confirmed", touchesPool: check.touchesPool !== false };
+  };
   const tx = await safely(() => chain.txCheck(sig, pending.poolId));
   if (tx.error) return { error: tx.error };
-  if (tx.value.state === "confirmed") return { verdict: "confirmed", touchesPool: tx.value.touchesPool !== false };
+  if (tx.value.state === "confirmed" || tx.value.state === "finalized") return landed(tx.value);
   if (tx.value.state === "failed") return { verdict: "failed" };
   // Not found: only "expired" once the blockhash can no longer land AND a second look at the signature still finds nothing.
   if (Number.isFinite(pending.lastValidBlockHeight)) {
-    const height = await safely(() => chain.blockHeight());
+    const height = await safely(() => chain.blockHeight("finalized"));
     if (height.error) return { error: height.error };
     if (height.value > pending.lastValidBlockHeight) {
       const again = await safely(() => chain.txCheck(sig, pending.poolId));
       if (again.error) return { error: again.error };
       if (again.value.state === "notfound") return { verdict: "expired" };
-      return { verdict: again.value.state === "confirmed" ? "confirmed" : "failed", touchesPool: again.value.touchesPool !== false };
+      if (again.value.state === "failed") return { verdict: "failed" };
+      return landed(again.value);
     }
   }
   return { verdict: "unknown" };
+}
+
+// Validates the block-height expiry that every pending record must carry. Returns an error result, or null when acceptable.
+async function expiryProblem(req, chain) {
+  const lvh = req.lastValidBlockHeight;
+  if (!Number.isSafeInteger(lvh) || lvh <= 0) return refuse("bad_request", { why: "lastValidBlockHeight is required" });
+  const height = await safely(() => chain.blockHeight("finalized"));
+  if (height.error) return unavailable(height.error);
+  if (lvh > height.value + MAX_BLOCKS_AHEAD) return refuse("block_height_implausible", { why: "lastValidBlockHeight is further ahead than a blockhash can live" });
+  return null;
 }
 
 // Resolves a PENDING / RECOVERY_REQUIRED record against the chain. Returns { record, result }.
@@ -144,21 +168,22 @@ async function settle(record, chain, now, action) {
   }
 
   // removal
-  const tx = await judgeTransaction(chain, pending);
+  const tx = await judgeTransaction(chain, pending, { final: true });
   if (tx.error) return stay("chain_unavailable", { detail: String(tx.error.message || tx.error).slice(0, 160) });
   if (tx.verdict === "failed" || tx.verdict === "expired") {
     return { record: move(record, "POOL_RUNNING", action, now, { pending: null, recoveringFrom: null }, `removal ${tx.verdict}`), result: refuse("removal_not_landed", { state: "POOL_RUNNING", outcome: tx.verdict }) };
   }
   if (tx.verdict === "unknown") return toRecovery("removal_unverified");
-  // Confirmed. The unlock needs ALL of: the transaction touched the pool, the pool passes the full on-chain check for THIS
+  if (tx.verdict === "unfinalized") return stay("awaiting_finalization"); // landed but not final yet: nothing changes, ask again shortly
+  // Landed and FINALIZED. The unlock needs ALL of: the transaction touched the pool, the pool passes the full on-chain check for THIS
   // token, the remover's balance of the (chain-derived) LP mint is zero, and the LP mint's whole supply is zero (every holder, not
   // just this wallet, has withdrawn). Anything unreadable or inconsistent keeps the lock.
   if (!tx.touchesPool) return toRecovery("removal_transaction_unrelated_to_pool");
-  const pool = await safely(() => chain.pool(record.poolId));
+  const pool = await safely(() => chain.pool(record.poolId, "finalized"));
   if (pool.error || !pool.value?.ok) return toRecovery("removal_pool_unverified");
   const f = pool.value;
   if (f.mint !== record.mint) return toRecovery("pool_token_mismatch");
-  const lp = await safely(() => chain.lpBalanceRaw(pending.wallet || record.wallet, f.lpMint));
+  const lp = await safely(() => chain.lpBalanceRaw(pending.wallet || record.wallet, f.lpMint, "finalized"));
   if (lp.error) return toRecovery("removal_balance_unreadable");
   let raw;
   try {
@@ -186,6 +211,9 @@ export async function transition(record, req, chain, now = Date.now()) {
   const done = (r, result) => ({ record: r, result, changed: r !== record });
 
   if (act === "status") return done(record, { ok: true, state: record?.state || "UNLOCKED", view: publicView(record, now) });
+
+  // Defence in depth: the server only sets `proof` after verifying a single-use wallet signature for exactly this action.
+  if (SIGNED_ACTIONS.includes(act) && req.proof !== true) return done(record, refuse("not_authorised"));
 
   // ---- acquire ----
   if (act === "acquire") {
@@ -234,7 +262,7 @@ export async function transition(record, req, chain, now = Date.now()) {
   if (act === "adoptExisting") {
     if (req.proof !== true || !req.wallet || !req.poolId) return done(record, refuse("not_authorised"));
     if (record && isLocked(record, now)) return done(record, refuse("locked", { state: record.state, holder: record.wallet || null, mint: record.mint || null }));
-    const pool = await safely(() => chain.pool(req.poolId));
+    const pool = await safely(() => chain.pool(req.poolId, "finalized"));
     if (pool.error) return done(record, unavailable(pool.error));
     const f = pool.value;
     if (!f?.ok) return done(record, f?.reason === "unreadable" ? unavailable(f.detail) : refuse("pool_not_verified", { why: f?.reason, detail: f?.detail }));
@@ -272,7 +300,10 @@ export async function transition(record, req, chain, now = Date.now()) {
     if (record.wallet !== req.wallet || !same(record.mint, req.mint) || !req.signature) return done(record, refuse("bad_request", { state: record.state }));
     if (record.state === target && record.pending?.signature === req.signature) return done(record, { ok: true, state: target, alreadyApplied: true });
     if (record.state !== needFrom) return done(record, refuse("illegal_transition", { state: record.state, wanted: target }));
-    const pending = { kind, signature: req.signature, poolId: kind === "pool" ? req.poolId || null : record.poolId || null, lpMint: record.lpMint || null, wallet: req.wallet, lastValidBlockHeight: Number.isFinite(req.lastValidBlockHeight) ? req.lastValidBlockHeight : null, at: now };
+    if (kind === "pool" && !req.poolId) return done(record, refuse("bad_request", { why: "poolId is required" }));
+    const problem = await expiryProblem(req, chain);
+    if (problem) return done(record, problem);
+    const pending = { kind, signature: req.signature, poolId: kind === "pool" ? req.poolId : record.poolId || null, lpMint: record.lpMint || null, wallet: req.wallet, lastValidBlockHeight: req.lastValidBlockHeight, at: now };
     // The LP mint is NEVER taken from a request: it is stored only after it is derived and verified from the pool account.
     return done(move(record, target, act, now, { pending, ...(kind === "pool" && pending.poolId ? { poolId: pending.poolId } : {}) }), { ok: true, state: target });
   }
@@ -295,7 +326,9 @@ export async function transition(record, req, chain, now = Date.now()) {
   if (act === "removalVerified") {
     if (record.state === "POOL_RUNNING") {
       if (record.wallet !== req.wallet || !same(record.mint, req.mint) || !req.signature) return done(record, refuse("bad_request", { state: record.state }));
-      const staged = move(record, "REMOVAL_PENDING", "removalVerified", now, { pending: { kind: "removal", signature: req.signature, poolId: record.poolId, lpMint: record.lpMint || null, wallet: req.wallet, lastValidBlockHeight: Number.isFinite(req.lastValidBlockHeight) ? req.lastValidBlockHeight : null, at: now } });
+      const problem = await expiryProblem(req, chain);
+      if (problem) return done(record, problem);
+      const staged = move(record, "REMOVAL_PENDING", "removalVerified", now, { pending: { kind: "removal", signature: req.signature, poolId: record.poolId, lpMint: record.lpMint || null, wallet: req.wallet, lastValidBlockHeight: req.lastValidBlockHeight, at: now } });
       const out = await settle(staged, chain, now, "removalVerified");
       // A refusal that left the staged (pending/recovery) record in place is kept so the evidence is not lost.
       return done(out.record, out.result);

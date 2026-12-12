@@ -13,7 +13,7 @@
 //   SOLANA_RPC_URL_DEVNET   optional, defaults to the public Devnet endpoint
 // Only Devnet is locked by this service; Mainnet behaviour is unchanged (requests for other clusters are refused).
 import crypto from "node:crypto";
-import { publicView, transition } from "../src/lib/lifecycleMachine.js";
+import { SIGNED_ACTIONS, publicView, transition } from "../src/lib/lifecycleMachine.js";
 import { evaluatePool, evidenceOf } from "../src/lib/poolEvidence.js";
 import { originAllowed } from "./uploadMetadata.js";
 
@@ -22,11 +22,14 @@ export const CLUSTERS = ["devnet"];
 export const CPMM_DEVNET = "DRaycpLY18LhpbydsBWbVJtxpNv9oXPgjRSfpF2bWpYb";
 const TOKEN_PROGRAMS = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPSkd1"];
 const KEY = (cluster) => `balnex:global-lifecycle-lock:v1:${cluster}`;
-const FIELDS = ["nonce", "proofSignature", "action", "cluster", "wallet", "mint", "poolId", "lpMint", "signature", "reservationId", "lastValidBlockHeight"];
+const FIELDS = ["forAction", "nonce", "proofSignature", "action", "cluster", "wallet", "mint", "poolId", "lpMint", "signature", "reservationId", "lastValidBlockHeight"];
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,64}$/;
 const SIG = /^[1-9A-HJ-NP-Za-km-z]{64,100}$/;
-const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+export const CHALLENGE_TTL_MS = 2 * 60 * 1000;
+export const INSPECT_CACHE_SEC = 15;
 const CHALLENGE_KEY = (cluster, nonce) => `balnex:lock-challenge:v1:${cluster}:${nonce}`;
+const SLOT_KEY = (cluster, wallet, action, resource) => `balnex:lock-challenge-slot:v1:${cluster}:${wallet}:${action}:${resource}`;
+const INSPECT_KEY = (cluster, poolId) => `balnex:lock-inspect:v1:${cluster}:${poolId}`;
 const ACTIONS = ["challenge", "inspectPool", "adoptExisting", "status", "acquire", "release", "tokenCreated", "abandon", "poolPending", "poolRunning", "addPending", "removalPending", "removalVerified", "interrupted", "reconcile"];
 
 export class LockRequestError extends Error {
@@ -54,6 +57,9 @@ export function createUpstashStore({ url, token, fetchImpl = globalThis.fetch })
     // Short-lived single-use values (signature challenges): stored with an expiry, and taken atomically (GETDEL) so one can't be used twice.
     put: async (key, value, ttlSec) => (await run(["SET", key, value, "EX", String(ttlSec)])) === "OK",
     take: (key) => run(["GETDEL", key]),
+    del: async (key) => Number(await run(["DEL", key])) >= 0,
+    // Atomic counter with an expiry set on first use (fixed-window rate limiting shared by every function instance).
+    incr: async (key, windowSec) => Number(await run(["EVAL", "local c=redis.call('INCR',KEYS[1]) if c==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end return c", "1", key, String(windowSec)])),
   };
 }
 
@@ -61,19 +67,34 @@ export function createUpstashStore({ url, token, fetchImpl = globalThis.fetch })
 export function createMemoryStore({ now = Date.now } = {}) {
   const map = new Map();
   const expiry = new Map();
+  const live = (key) => {
+    if (expiry.has(key) && now() > expiry.get(key)) {
+      map.delete(key);
+      expiry.delete(key);
+    }
+    return map.has(key);
+  };
   return {
     map,
     put: async (key, value, ttlSec) => (map.set(key, value), expiry.set(key, now() + ttlSec * 1000), true),
     take: async (key) => {
-      const v = map.get(key) ?? null;
-      const dead = expiry.has(key) && now() > expiry.get(key);
+      const v = live(key) ? map.get(key) : null;
       map.delete(key);
       expiry.delete(key);
-      return dead ? null : v;
+      return v;
     },
-    get: async (key) => map.get(key) ?? null,
-    setIfAbsent: async (key, value) => (map.has(key) ? false : (map.set(key, value), true)),
-    compareAndSet: async (key, expected, value) => (map.get(key) === expected ? (map.set(key, value), true) : false),
+    del: async (key) => (map.delete(key), expiry.delete(key), true),
+    incr: async (key, windowSec) => {
+      if (!live(key)) {
+        map.set(key, 0);
+        expiry.set(key, now() + windowSec * 1000);
+      }
+      map.set(key, map.get(key) + 1);
+      return map.get(key);
+    },
+    get: async (key) => (live(key) ? map.get(key) : null),
+    setIfAbsent: async (key, value) => (live(key) ? false : (map.set(key, value), true)),
+    compareAndSet: async (key, expected, value) => (live(key) && map.get(key) === expected ? (map.set(key, value), true) : false),
   };
 }
 
@@ -98,8 +119,8 @@ export function createChain({ rpcUrl = "https://api.devnet.solana.com", fetchImp
       return Boolean(r?.value && TOKEN_PROGRAMS.includes(r.value.owner));
     },
     // Full independent check of one pool (see src/lib/poolEvidence.js). Never throws: unreadable -> { ok:false, reason:"unreadable" }.
-    async pool(poolId) {
-      const info = async (address, encoding = "base64") => (await rpc("getAccountInfo", [address, { encoding, commitment: "confirmed" }]))?.value || null;
+    async pool(poolId, commitment = "confirmed") {
+      const info = async (address, encoding = "base64") => (await rpc("getAccountInfo", [address, { encoding, commitment }]))?.value || null;
       const reads = {
         account: async (address) => {
           const v = await info(address);
@@ -118,9 +139,10 @@ export function createChain({ rpcUrl = "https://api.devnet.solana.com", fetchImp
       const { defaultDerive } = await import("../src/lib/lifecycleAudit.js"); // loaded on demand: needs @solana/web3.js
       return evaluatePool({ poolId, programId: cpmm, reads, derive: defaultDerive });
     },
+    // state: "finalized" | "confirmed" | "failed" | "notfound" (a merely "processed" transaction counts as not found yet).
     async txCheck(signature, poolId) {
-      const s = await rpc("getSignatureStatuses", [[signature], { searchTransactionHistory: true }]);
-      const st = s?.value?.[0];
+      const sv = await rpc("getSignatureStatuses", [[signature], { searchTransactionHistory: true }]);
+      const st = sv?.value?.[0];
       if (!st) return { state: "notfound" };
       if (st.err) return { state: "failed" };
       if (st.confirmationStatus !== "confirmed" && st.confirmationStatus !== "finalized") return { state: "notfound" };
@@ -130,13 +152,13 @@ export function createChain({ rpcUrl = "https://api.devnet.solana.com", fetchImp
         const keys = tx?.transaction?.message?.accountKeys || [];
         touchesPool = keys.some((k) => (typeof k === "string" ? k : k?.pubkey) === poolId);
       }
-      return { state: "confirmed", touchesPool };
+      return { state: st.confirmationStatus, touchesPool };
     },
-    async blockHeight() {
-      return Number(await rpc("getBlockHeight", [{ commitment: "confirmed" }]));
+    async blockHeight(commitment = "confirmed") {
+      return Number(await rpc("getBlockHeight", [{ commitment }]));
     },
-    async lpBalanceRaw(wallet, lpMint) {
-      const r = await rpc("getTokenAccountsByOwner", [wallet, { mint: lpMint }, { encoding: "jsonParsed", commitment: "confirmed" }]);
+    async lpBalanceRaw(wallet, lpMint, commitment = "confirmed") {
+      const r = await rpc("getTokenAccountsByOwner", [wallet, { mint: lpMint }, { encoding: "jsonParsed", commitment }]);
       let total = 0n;
       for (const a of r?.value || []) total += BigInt(a.account.data.parsed.info.tokenAmount.amount);
       return total.toString();
@@ -173,6 +195,7 @@ export function parseRequest(body) {
   if (!ACTIONS.includes(req.action)) throw new LockRequestError(400, "bad_action", "Unknown action.");
   for (const f of ["wallet", "mint", "poolId", "lpMint"]) if (req[f] !== undefined && !(typeof req[f] === "string" && B58.test(req[f]))) throw new LockRequestError(400, "bad_field", `Invalid ${f}.`);
   if (req.signature !== undefined && !(typeof req.signature === "string" && SIG.test(req.signature))) throw new LockRequestError(400, "bad_field", "Invalid signature.");
+  if (req.forAction !== undefined && !SIGNED_ACTIONS.includes(req.forAction)) throw new LockRequestError(400, "bad_field", "Invalid forAction.");
   if (req.nonce !== undefined && !(typeof req.nonce === "string" && /^[a-f0-9]{32}$/.test(req.nonce))) throw new LockRequestError(400, "bad_field", "Invalid nonce.");
   if (req.proofSignature !== undefined && !(typeof req.proofSignature === "string" && /^[A-Za-z0-9+/]{86}==$/.test(req.proofSignature))) throw new LockRequestError(400, "bad_field", "Invalid signature.");
   if (req.reservationId !== undefined && !(typeof req.reservationId === "string" && /^[A-Za-z0-9-]{8,64}$/.test(req.reservationId))) throw new LockRequestError(400, "bad_field", "Invalid reservationId.");
@@ -180,9 +203,40 @@ export function parseRequest(body) {
   return req;
 }
 
-// ---------- wallet-signed proof (a message signature, never a transaction) ----------
-export const challengeMessage = ({ cluster, poolId, wallet, nonce, expires }) =>
-  `BALNEX launch lock: register existing pool\nCluster: ${cluster}\nPool: ${poolId}\nWallet: ${wallet}\nNonce: ${nonce}\nExpires: ${expires}\nThis only proves you control this wallet. It sends no transaction and costs nothing.`;
+// ---------- wallet-signed authorisation (a message signature, never a transaction) ----------
+// Each signed action binds the wallet, the cluster, the exact action and the resources it acts on. A signature for one
+// request can't authorise any other (different action, wallet, mint, pool, transaction signature, reservation or expiry height).
+export const BINDINGS = {
+  acquire: { need: ["reservationId"], opt: [] },
+  release: { need: ["reservationId"], opt: [] },
+  tokenCreated: { need: ["mint"], opt: ["signature"] },
+  abandon: { need: ["mint"], opt: [] },
+  poolPending: { need: ["mint", "poolId", "signature", "lastValidBlockHeight"], opt: [] },
+  poolRunning: { need: ["mint", "poolId"], opt: [] },
+  addPending: { need: ["mint", "signature", "lastValidBlockHeight"], opt: [] },
+  removalPending: { need: ["mint", "signature", "lastValidBlockHeight"], opt: [] },
+  removalVerified: { need: ["mint", "signature"], opt: ["lastValidBlockHeight"] },
+  interrupted: { need: ["mint"], opt: [] },
+  adoptExisting: { need: ["poolId"], opt: [] },
+};
+
+// The exact thing a signature covers, or null when a required field is missing.
+export function scopeOf(action, req) {
+  const b = BINDINGS[action];
+  if (!b || !req?.wallet) return null;
+  const scope = { action, wallet: req.wallet };
+  for (const f of b.need) {
+    if (req[f] === undefined || req[f] === null || req[f] === "") return null;
+    scope[f] = String(req[f]);
+  }
+  for (const f of b.opt) scope[f] = req[f] === undefined || req[f] === null ? "none" : String(req[f]);
+  return scope;
+}
+
+export function challengeMessage({ cluster, scope, nonce, expires }) {
+  const bound = Object.entries(scope).filter(([k]) => k !== "action" && k !== "wallet").map(([k, v]) => `${k}: ${v}`);
+  return [`BALNEX launch lock: authorise ${scope.action}`, `Cluster: ${cluster}`, `Action: ${scope.action}`, `Wallet: ${scope.wallet}`, ...bound, `Nonce: ${nonce}`, `Expires: ${expires}`, "This only proves you control this wallet. It sends no transaction and costs nothing."].join("\n");
+}
 
 const decodeBase58Bytes = (text) => Uint8Array.from(decodeBase58(text));
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
@@ -200,28 +254,70 @@ export function verifyWalletSignature({ wallet, message, signatureBase64 }) {
   }
 }
 
-// Issues a single-use challenge bound to (wallet, pool). The server stores it; the signed text is rebuilt from the stored copy.
+const slotOf = (cluster, scope) => SLOT_KEY(cluster, scope.wallet, scope.action, scope.poolId || scope.mint || scope.reservationId || "-");
+
+// Issues a single-use challenge. Only ONE is outstanding per (wallet, action, resource): a new request supersedes the previous
+// one (whose nonce stops working), so a lost popup can simply be asked again. The stored copy is what gets verified.
 export async function issueChallenge({ store, req, now = Date.now, randomNonce = () => crypto.randomBytes(16).toString("hex") }) {
+  const scope = scopeOf(req.forAction, req);
+  if (!scope) return { ok: false, reason: "bad_request", why: "missing fields for this action" };
   const nonce = randomNonce();
   const expires = now() + CHALLENGE_TTL_MS;
-  await store.put(CHALLENGE_KEY(req.cluster, nonce), JSON.stringify({ wallet: req.wallet, poolId: req.poolId, expires }), Math.ceil(CHALLENGE_TTL_MS / 1000));
-  return { ok: true, nonce, expires, message: challengeMessage({ cluster: req.cluster, poolId: req.poolId, wallet: req.wallet, nonce, expires }) };
+  const ttl = Math.ceil(CHALLENGE_TTL_MS / 1000);
+  await store.put(CHALLENGE_KEY(req.cluster, nonce), JSON.stringify({ scope, expires }), ttl);
+  await store.put(slotOf(req.cluster, scope), nonce, ttl);
+  return { ok: true, nonce, expires, forAction: req.forAction, message: challengeMessage({ cluster: req.cluster, scope, nonce, expires }) };
 }
 
-// Consumes the challenge (even on failure, so it can never be retried) and checks the signature. { ok:true } or { ok:false, reason }.
+// Consumes the challenge (even on failure, so it can never be retried), then checks that it is the CURRENT one for this wallet and
+// resource, that it covers exactly this request, that it hasn't expired, and the signature. { ok:true } or { ok:false, reason }.
 export async function checkProof({ store, req, now = Date.now }) {
-  if (!req.nonce || !req.proofSignature || !req.wallet || !req.poolId) return { ok: false, reason: "challenge_invalid" };
+  const invalid = { ok: false, reason: "challenge_invalid" };
+  if (!req.nonce || !req.proofSignature || !req.wallet) return invalid;
+  const scope = scopeOf(req.action, req);
+  if (!scope) return invalid;
   const raw = await store.take(CHALLENGE_KEY(req.cluster, req.nonce));
-  if (!raw) return { ok: false, reason: "challenge_invalid" };
+  if (!raw) return invalid;
   let c;
   try {
     c = JSON.parse(raw);
   } catch {
-    return { ok: false, reason: "challenge_invalid" };
+    return invalid;
   }
-  if (c.wallet !== req.wallet || c.poolId !== req.poolId || !(c.expires > now())) return { ok: false, reason: "challenge_invalid" };
-  const message = challengeMessage({ cluster: req.cluster, poolId: c.poolId, wallet: c.wallet, nonce: req.nonce, expires: c.expires });
+  if (JSON.stringify(c.scope) !== JSON.stringify(scope) || !(c.expires > now())) return invalid;
+  const slot = slotOf(req.cluster, scope);
+  if ((await store.get(slot)) !== req.nonce) return invalid; // superseded by a newer challenge
+  await store.del(slot);
+  const message = challengeMessage({ cluster: req.cluster, scope: c.scope, nonce: req.nonce, expires: c.expires });
   return verifyWalletSignature({ wallet: req.wallet, message, signatureBase64: req.proofSignature }) ? { ok: true } : { ok: false, reason: "bad_signature" };
+}
+
+// ---------- rate limiting (Redis-backed, shared by every function instance, fixed windows) ----------
+export const LIMITS = {
+  challenge: { limit: 12, windowSec: 600, global: 240 },
+  inspect: { limit: 10, windowSec: 300, global: 120 },
+  write: { limit: 40, windowSec: 600, global: 400 },
+  reconcile: { limit: 30, windowSec: 60, global: 600 },
+  read: { limit: 120, windowSec: 60, global: 1500 },
+};
+export const bucketOf = (action) => (action === "challenge" ? "challenge" : action === "inspectPool" ? "inspect" : action === "reconcile" ? "reconcile" : action === "status" ? "read" : "write");
+
+export function visitorOf(headers = {}) {
+  const raw = headers["x-vercel-forwarded-for"] || headers["x-real-ip"] || headers["x-forwarded-for"] || "";
+  const ip = String(raw).split(",")[0].trim().slice(0, 64) || "unknown";
+  return crypto.createHash("sha256").update(ip).digest("hex").slice(0, 24); // never stores the address itself
+}
+
+// { ok:true } or { ok:false, retryAfterSec }. A store failure throws: the caller fails closed.
+export async function rateLimit({ store, bucket, visitor, now = Date.now, limits = LIMITS }) {
+  const cfg = limits[bucket];
+  const nowSec = Math.floor(now() / 1000);
+  const slot = Math.floor(nowSec / cfg.windowSec);
+  const retryAfterSec = Math.max(1, cfg.windowSec - (nowSec % cfg.windowSec));
+  const mine = await store.incr(`balnex:lock-rl:v1:${bucket}:${visitor}:${slot}`, cfg.windowSec);
+  if (mine > cfg.limit) return { ok: false, retryAfterSec };
+  const all = await store.incr(`balnex:lock-rl:v1:${bucket}:ALL:${slot}`, cfg.windowSec);
+  return all > cfg.global ? { ok: false, retryAfterSec } : { ok: true };
 }
 
 // Applies a request to the shared record atomically. Returns the machine's result plus the public view.
@@ -248,36 +344,61 @@ function send(res, status, body, headers = {}) {
   res.end(JSON.stringify(body));
 }
 
-// Actions that are not plain state transitions: the challenge, the read-only pool inspection, and the signature-gated adoption.
+// Cached, read-only pool inspection. The cache is for the inspect endpoint ONLY: the lock itself never reads it, so a stale answer
+// can never authorise an adoption or a resolution (those always re-read the chain, at finalized commitment).
+export async function inspectPool({ store, chain, req, now = Date.now }) {
+  const key = INSPECT_KEY(req.cluster, req.poolId);
+  const hit = await store.get(key);
+  if (hit) {
+    try {
+      const c = JSON.parse(hit);
+      return { ...c.answer, cached: true, ageMs: now() - c.at, note: "Informational only. Adoption and resolution always re-read the chain." };
+    } catch {
+      // fall through to a fresh read
+    }
+  }
+  const f = await chain.pool(req.poolId);
+  const answer = { ok: Boolean(f?.ok), reason: f?.ok ? undefined : f?.reason, detail: f?.ok ? undefined : f?.detail, evidence: evidenceOf(f), hasLiquidity: f?.ok ? f.hasLiquidity : undefined, drained: f?.ok ? f.drained : undefined };
+  if (f?.reason !== "unreadable") await store.put(key, JSON.stringify({ at: now(), answer }), INSPECT_CACHE_SEC); // never cache "couldn't read"
+  return { ...answer, cached: false };
+}
+
+// Routes a request: challenge issue, read-only inspection, wallet-signed actions, and the one unsigned state action (`reconcile`).
 export async function route({ store, chain, req, now = Date.now }) {
   if (req.action === "challenge") {
-    if (!req.wallet || !req.poolId) return { ok: false, reason: "bad_request" };
+    if (!req.forAction || !req.wallet) return { ok: false, reason: "bad_request" };
     return issueChallenge({ store, req, now });
   }
   if (req.action === "inspectPool") {
     if (!req.poolId) return { ok: false, reason: "bad_request" };
-    // Read-only and public: reports what the chain says about the pool so the criteria can be checked against the real thing.
-    const f = await chain.pool(req.poolId);
-    return { ok: Boolean(f?.ok), reason: f?.ok ? undefined : f?.reason, detail: f?.ok ? undefined : f?.detail, evidence: evidenceOf(f), hasLiquidity: f?.ok ? f.hasLiquidity : undefined, drained: f?.ok ? f.drained : undefined };
+    return inspectPool({ store, chain, req, now });
   }
-  if (req.action === "adoptExisting") {
+  if (SIGNED_ACTIONS.includes(req.action)) {
     const proof = await checkProof({ store, req, now });
     if (!proof.ok) return { ok: false, reason: proof.reason };
-    return applyRequest({ store, chain, req: { ...req, proof: true }, now });
+    return applyRequest({ store, chain, req: { ...req, proof: true }, now }); // `proof` exists only here, set by the server
   }
   return applyRequest({ store, chain, req, now });
 }
 
-export function createHandler({ env = process.env, fetchImpl = globalThis.fetch, store: injected, chain: injectedChain, now = Date.now, logger = console } = {}) {
+export function createHandler({ env = process.env, fetchImpl = globalThis.fetch, store: injected, chain: injectedChain, now = Date.now, logger = console, limits = LIMITS } = {}) {
   return async function handler(req, res) {
     try {
       const store = injected || storeFromEnv(env, fetchImpl);
       const chain = injectedChain || createChain({ rpcUrl: String(env.SOLANA_RPC_URL_DEVNET || "").trim() || undefined, fetchImpl });
+      const visitor = visitorOf(req.headers);
+      const limited = async (bucket) => {
+        const gate = await rateLimit({ store, bucket, visitor, now, limits });
+        if (gate.ok) return null;
+        send(res, 429, { error: { code: "rate_limited", message: "Too many requests. Wait a little and try again." } }, { "Retry-After": String(gate.retryAfterSec) });
+        return true;
+      };
       if (req.method === "GET") {
         if (!store) return send(res, 200, { configured: false });
         const url = new URL(req.url || "/", "http://x");
         const cluster = url.searchParams.get("cluster") || "devnet";
         if (!CLUSTERS.includes(cluster)) return send(res, 400, { error: { code: "bad_cluster", message: "Only Devnet is locked by this service." } });
+        if (await limited("read")) return undefined;
         const raw = await store.get(KEY(cluster));
         return send(res, 200, { configured: true, view: publicView(raw ? JSON.parse(raw) : null, now()) });
       }
@@ -292,6 +413,7 @@ export function createHandler({ env = process.env, fetchImpl = globalThis.fetch,
         throw new LockRequestError(400, "bad_body", "The request couldn't be read.");
       }
       const parsed = parseRequest(body);
+      if (await limited(bucketOf(parsed.action))) return undefined; // limits apply BEFORE any chain read or write
       return send(res, 200, await route({ store, chain, req: parsed, now }));
     } catch (err) {
       if (err instanceof LockRequestError) return send(res, err.status, { error: { code: err.code, message: err.message } });
