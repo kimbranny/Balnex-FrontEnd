@@ -66,6 +66,45 @@ export function PoolReserves({ record, symbol }) {
   );
 }
 
+// Three compact figures for the pool card. Read-only, from the pool's own vault balances; anything unreadable shows
+// "Unavailable", never a placeholder number. Pool value is the SOL side doubled (a constant-product pool holds equal value
+// on both sides at its own price) and is shown in SOL: BALNEX has no reliable USD price for a new token.
+export function PoolStats({ record, symbol }) {
+  const { connection } = useConnection();
+  const m = useMetric(`reserves:${record.poolId}`, () =>
+    fetchPoolReserves(connection, { poolId: record.poolId, tokenMint: record.mint })
+  );
+  const name = symbol || record.symbol || "Token";
+  const ready = Boolean(m.data);
+  const sol = ready ? Number(fromRawUnits(m.data.sol.raw, m.data.sol.decimals)) : null;
+  const fmtNum = (n, max = 4) => Number(n).toLocaleString(undefined, { maximumFractionDigits: max });
+  const compact = (text) => {
+    const n = Number(text);
+    return Number.isFinite(n) ? Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 2 }).format(n) : text;
+  };
+  const unavailable = m.loading && !ready ? "Loading…" : "Unavailable";
+  return (
+    <div className="pool-stats" aria-live="polite">
+      <div className="stat-panel">
+        <span>Pooled SOL</span>
+        <strong>{ready ? fmtNum(sol) : unavailable}</strong>
+      </div>
+      <div className="stat-panel">
+        <span>Pooled {name}</span>
+        <strong title={ready ? fromRawUnits(m.data.token.raw, m.data.token.decimals) : undefined}>
+          {ready ? compact(fromRawUnits(m.data.token.raw, m.data.token.decimals)) : unavailable}
+        </strong>
+      </div>
+      <div className="stat-panel">
+        <span>Pool value</span>
+        <strong>{ready ? `≈ ${fmtNum(sol * 2)} SOL` : unavailable}</strong>
+      </div>
+      {!ready && !m.loading && m.error && <small className="helper warning-text stat-note">Pool figures unavailable: {m.error}</small>}
+      {ready && m.error && <small className="helper warning-text stat-note">Refresh failed. Showing the last good values.</small>}
+    </div>
+  );
+}
+
 // Unique holders with a positive balance + total supply (read-only).
 export function TokenStats({ mint, symbol }) {
   const { connection } = useConnection();

@@ -2,7 +2,8 @@ import { CLUSTER } from "../config";
 import { canForgetRecord, isRecoveryRecord } from "../lib/poolRecovery";
 import { explorerAddress, explorerTx, fromRawUnits, shorten } from "../lib/utils";
 import { useToast } from "./Toast";
-import { PoolActivity, PoolReserves, TokenStats } from "./Analytics";
+import { PoolActivity, PoolReserves, PoolStats, TokenStats } from "./Analytics";
+import { useState } from "react";
 import VerifyOnChain from "./VerifyOnChain";
 
 const fmt = (n, max = 6) => Number(n).toLocaleString(undefined, { maximumFractionDigits: max });
@@ -29,10 +30,31 @@ function CopyRow({ label, value, href }) {
   );
 }
 
+function CopyIcon({ label, value }) {
+  const notify = useToast();
+  return (
+    <button
+      type="button"
+      className="copy-icon"
+      aria-label={`Copy ${label.toLowerCase()}`}
+      title={`Copy ${label.toLowerCase()}`}
+      onClick={() =>
+        navigator.clipboard?.writeText(value).then(
+          () => notify(`${label} copied.`, "success"),
+          () => notify("Couldn't copy automatically.", "error")
+        )
+      }
+    >
+      ⧉
+    </button>
+  );
+}
+
 // Verified pool details. Everything shown here comes from the chain check in lib/pools,
 // except the initial deposit amounts, which come from the confirmed creation record.
 export default function PoolPanel({ record, verified, onAdd, onRemove, onForget, onRecheck }) {
   const label = record.symbol ? `$${record.symbol}` : shorten(record.mint, 4, 4);
+  const [confirming, setConfirming] = useState(false);
 
   if (verified?.status === "emptied" || (verified?.status === "verified" && record.removedAt && verified.lpRaw === 0n)) {
     return (
@@ -105,14 +127,20 @@ export default function PoolPanel({ record, verified, onAdd, onRemove, onForget,
   const share = verified.lpSupply > 0n ? (Number(verified.lpRaw) / Number(verified.lpSupply)) * 100 : 0;
 
   return (
-    <div className="pool-panel">
+    <div className="pool-panel pool-card">
       <div className="pool-head">
-        <div>
-          <strong>
-            {record.name ? `${record.name} · ` : ""}
-            {label} / SOL
-          </strong>
-          <small className="helper">Raydium CPMM pool</small>
+        <div className="pool-title">
+          <span className="pair-icons" aria-hidden="true">
+            <span className="pair-icon pair-sol">◎</span>
+            <span className="pair-icon">{(record.symbol || "?").slice(0, 1).toUpperCase()}</span>
+          </span>
+          <div>
+            <strong>SOL–{record.symbol || shorten(record.mint, 4, 4)}</strong>
+            <small className="helper pool-address-line">
+              <code title={record.poolId}>{shorten(record.poolId, 4, 4)}</code>
+              <CopyIcon label="Pool address" value={record.poolId} />
+            </small>
+          </div>
         </div>
         <div className="badges">
           <span className="badge">{CLUSTER === "devnet" ? "Devnet" : "Mainnet"}</span>
@@ -121,6 +149,54 @@ export default function PoolPanel({ record, verified, onAdd, onRemove, onForget,
           </span>
         </div>
       </div>
+
+      <div className="pool-actions">
+        {onAdd && (
+          <button type="button" className="pill-button" onClick={onAdd}>
+            <span aria-hidden="true">⊕</span> Add Liquidity
+          </button>
+        )}
+        <a className="pill-button pill-link" href={explorerAddress(record.poolId)} target="_blank" rel="noopener noreferrer">
+          View on Explorer ↗
+        </a>
+        {/* Withdrawable = the associated LP account only. Older verification results carry no split. */}
+        <button
+          type="button"
+          className="remove-circle"
+          onClick={() => setConfirming(true)}
+          disabled={!canWithdraw}
+          aria-label="Remove Liquidity"
+          title="Remove Liquidity"
+        >
+          <span aria-hidden="true">−</span>
+        </button>
+      </div>
+
+      {confirming && (
+        <div className="confirm-remove" role="alertdialog" aria-labelledby={`confirm-${record.poolId}`}>
+          <strong id={`confirm-${record.poolId}`}>Remove liquidity from SOL–{record.symbol || shorten(record.mint, 4, 4)}?</strong>
+          <p className="helper">
+            Nothing is sent yet. Next you choose how much to withdraw and review the full transaction before your wallet opens. Liquidity only counts as removed once it is verified on-chain.
+          </p>
+          <div className="button-row">
+            <button type="button" className="secondary-button compact" onClick={() => setConfirming(false)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="danger-button compact"
+              onClick={() => {
+                setConfirming(false);
+                onRemove();
+              }}
+            >
+              Continue to remove liquidity
+            </button>
+          </div>
+        </div>
+      )}
+
+      <PoolStats record={record} symbol={verified.tokenSymbol} />
 
       <dl className="pool-grid">
         {record.tokenDeposited !== undefined && record.solDeposited !== undefined && (
@@ -145,23 +221,16 @@ export default function PoolPanel({ record, verified, onAdd, onRemove, onForget,
         </div>
       </dl>
 
-      <PoolReserves record={record} symbol={verified.tokenSymbol} />
-      <PoolActivity record={record} symbol={verified.tokenSymbol} />
-      <TokenStats mint={record.mint} symbol={verified.tokenSymbol} />
+      <details className="pool-more">
+        <summary>Reserves, activity and verification</summary>
+        <PoolReserves record={record} symbol={verified.tokenSymbol} />
+        <PoolActivity record={record} symbol={verified.tokenSymbol} />
+        <TokenStats mint={record.mint} symbol={verified.tokenSymbol} />
+        <CopyRow label="Pool address" value={record.poolId} href={explorerAddress(record.poolId)} />
+        {record.signature && <CopyRow label="Creation tx" value={record.signature} href={explorerTx(record.signature)} />}
+        <VerifyOnChain record={record} />
+      </details>
 
-      <CopyRow label="Pool address" value={record.poolId} href={explorerAddress(record.poolId)} />
-      {record.signature && <CopyRow label="Creation tx" value={record.signature} href={explorerTx(record.signature)} />}
-      <VerifyOnChain record={record} />
-
-      {onAdd && (
-        <button type="button" className="secondary-button" onClick={onAdd}>
-          <span aria-hidden="true">⊕</span> Add Liquidity
-        </button>
-      )}
-      {/* Withdrawable = the associated LP account only. Older verification results carry no split. */}
-      <button type="button" className="danger-button" onClick={onRemove} disabled={!canWithdraw}>
-        <span aria-hidden="true">⊖</span> Remove Liquidity
-      </button>
       {!hasLp && <small className="helper">This wallet holds no LP tokens for this pool, so there's nothing to withdraw.</small>}
       {hasLp && !canWithdraw && (
         <small className="helper">

@@ -68,12 +68,15 @@ wallet(true);
   const html = liquidity(wt([CLASSIC, T22, UNAVAIL]));
   t.ok("Liquidity selector lists the classic token", /<option[^>]*value="MCLASSIC"/.test(html));
   t.ok("Liquidity selector never offers Token-2022 or unverified tokens", !/value="MT22"/.test(html) && !/value="MUNAVAIL"/.test(html));
+  t.ok("Liquidity form: Create Pool heading, Select Token A, its mint address, Amount Token A and a full-width Create Pool button", /Create Pool/.test(text(html)) && /Select Token A/.test(html) && /data-testid="token-a-address"/.test(html) && /Amount Token A/.test(html) && /create-pool-button/.test(html));
+  t.ok("Liquidity form: exactly four percentage buttons (25/50/75/90), all for Token A", (html.match(/class="liquidity-percentage( selected)?"/g) || []).length === 4 && /25%/.test(html) && /90%/.test(html));
+  t.ok("Liquidity form: Token B is a fixed SOL field with NO percentage controls", /id="pool-token-b"[^>]*disabled/.test(html) && /Amount Token B \(SOL\)/.test(html) && html.indexOf("liquidity-percentage") < html.indexOf("pool-sol-amount"));
   t.ok("Liquidity tells the user how many tokens were left out", /2 tokens in your wallet can't be pooled here/.test(text(html)));
   t.ok("Liquidity: a Token-2022 mint passed in as the preselected token is NOT selected", !/value="MT22"[^>]*selected/.test(liquidity(wt([T22, CLASSIC]), { initialMint: "MT22" })));
 }
 {
   const only = text(liquidity(wt([T22])));
-  t.ok("Liquidity with only a Token-2022 token: nothing to pool, no review button, and it explains why", /No tokens to pool/.test(only) && !/Review pool cost/.test(only) && /1 token in your wallet can't be pooled here/.test(only));
+  t.ok("Liquidity with only a Token-2022 token: nothing to pool, no review button, and it explains why", /No tokens to pool/.test(only) && !/Create Pool|Review pool cost/.test(only) && /1 token in your wallet can't be pooled here/.test(only));
 }
 {
   // Discovered pool record (as recordFromDiscovery saves it) -> listed under the wallet's pools.
@@ -87,7 +90,7 @@ wallet(true);
 wallet(false);
 {
   const html = text(liquidity(wt([CLASSIC])));
-  t.ok("Liquidity with no wallet: connect prompt only, no pool review or confirm", /Connect your wallet/.test(html) && !/Review pool cost|Confirm|Approve/.test(html));
+  t.ok("Liquidity with no wallet: connect prompt only, no pool review or confirm", /Connect your wallet/.test(html) && !/Create Pool|Review pool cost|Confirm|Approve/.test(html));
 }
 
 // ---- Network warnings ----

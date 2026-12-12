@@ -277,6 +277,17 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
     if (changed) setRecordsVersion((v) => v + 1);
   }, [records, verifiedMap]);
 
+  const [refreshingAll, setRefreshingAll] = useState(false);
+  // Re-reads every listed pool from the chain, one after another, using the existing per-pool re-check.
+  async function refreshAllPools() {
+    setRefreshingAll(true);
+    try {
+      for (const record of records) await refreshPool(record);
+    } finally {
+      setRefreshingAll(false);
+    }
+  }
+
   async function refreshPool(record) {
     const result = await verifyOne(record);
     setVerifiedMap((prev) => ({ ...prev, [record.poolId]: result }));
@@ -839,7 +850,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   const showForm = (records.length === 0 || showCreate) && !addingActive;
 
   return (
-    <section className="panel">
+    <section className="panel liquidity-theme">
       <div className="panel-top">
         <div>
           <span className="eyebrow">RAYDIUM CPMM · {CLUSTER.toUpperCase()}</span>
@@ -940,7 +951,14 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
               onChanged={(signature) => handleWithdrawn(managingRecord, signature)}
             />
           ) : (
-            records.map((record) => {
+            <>
+              <div className="pools-head">
+                <h3>Your Raydium Pools</h3>
+                <button type="button" className="secondary-button compact" disabled={refreshingAll || busy} onClick={refreshAllPools}>
+                  {refreshingAll ? "Refreshing…" : "↻ Refresh"}
+                </button>
+              </div>
+              {records.map((record) => {
               const verified = verifiedMap[record.poolId];
               return (
                 <PoolPanel
@@ -953,7 +971,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                   onRecheck={() => refreshPool(record)}
                 />
               );
-            })
+              })}
+            </>
           )}
 
           {!managingRecord && !addingActive && (
@@ -990,8 +1009,9 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                   {excludedCount} token{excludedCount === 1 ? "" : "s"} in your wallet can't be pooled here (Token-2022 or not verified). See My Tokens for details.
                 </p>
               )}
+              <h3 className="form-heading">Create Pool</h3>
               <div className="field">
-                <label htmlFor="pool-token">Token</label>
+                <label htmlFor="pool-token">Select Token A</label>
                 <select
                   id="pool-token"
                   value={selectedMint}
@@ -1011,8 +1031,26 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
               </div>
 
               <div className="field">
-                <label htmlFor="pool-token-amount">Token amount</label>
-                <div className="liquidity-percentages" role="group" aria-label="Percentage of your balance">
+                <label htmlFor="pool-token-address">Token A address</label>
+                <div id="pool-token-address" className="mint-address" data-testid="token-a-address">
+                  {selected ? <code>{selected.mint}</code> : <span className="muted">Selected token mint address</span>}
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="pool-token-amount">Amount Token A</label>
+                <input
+                  id="pool-token-amount"
+                  inputMode="decimal"
+                  placeholder="0.0"
+                  value={tokenAmount}
+                  disabled={busy || !!plan}
+                  onChange={(e) => {
+                    setTokenAmount(e.target.value);
+                    setPercent("");
+                  }}
+                />
+                <div className="liquidity-percentages" role="group" aria-label="Percentage of your Token A balance">
                   {[25, 50, 75, 90].map((value) => (
                     <button
                       type="button"
@@ -1026,22 +1064,23 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                     </button>
                   ))}
                 </div>
-                <input
-                  id="pool-token-amount"
-                  inputMode="decimal"
-                  placeholder="0.0"
-                  value={tokenAmount}
-                  disabled={busy || !!plan}
-                  onChange={(e) => {
-                    setTokenAmount(e.target.value);
-                    setPercent("");
-                  }}
-                />
-                <small className="helper">Percentages apply to your wallet balance of this token.</small>
+                <small className="helper">
+                  {selected
+                    ? `Percentages use your wallet balance of this token: ${fromRawUnits(selected.raw, selected.decimals)}.`
+                    : "Your wallet balance of this token isn't available yet, so the percentages are off."}
+                </small>
               </div>
 
               <div className="field">
-                <label htmlFor="pool-sol-amount">SOL amount</label>
+                <label htmlFor="pool-token-b">Select Token B</label>
+                <select id="pool-token-b" value="SOL" disabled aria-describedby="pool-token-b-note">
+                  <option value="SOL">SOL – Solana</option>
+                </select>
+                <small id="pool-token-b-note" className="helper">Pools here are always paired with SOL.</small>
+              </div>
+
+              <div className="field">
+                <label htmlFor="pool-sol-amount">Amount Token B (SOL)</label>
                 <div className="amount-input">
                   <input
                     id="pool-sol-amount"
@@ -1155,9 +1194,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
                     </div>
                   </div>
 
-                  <button className="primary" type="button" disabled={busy || Boolean(poolBlock)} onClick={handleReviewPool}>
-                    {busy ? stage || "Checking…" : "Review pool cost"}
-                    {!busy && <span> →</span>}
+                  <button className="primary create-pool-button" type="button" disabled={busy || Boolean(poolBlock)} onClick={handleReviewPool}>
+                    {busy ? stage || "Checking…" : "Create Pool"}
                   </button>
                   {poolBlock && !busy && (
                     <small className="helper" role="status" data-testid="pool-block-reason">
