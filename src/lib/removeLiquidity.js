@@ -268,6 +268,9 @@ export function classifyRemoveError(err) {
   const message = err?.message || "Unknown error.";
 
   if (stage === "signing") {
+    if (d.staleAfterSigning) {
+      return { kind: "rpc_before_submission", submittedUnknown: false, title: "The transaction expired while Phantom was open", body: `${message} Nothing was withdrawn.` };
+    }
     if (isUserRejection(d.cause)) {
       return { kind: "rejected", submittedUnknown: false, title: "You cancelled the request", body: "You declined the approval in Phantom. Nothing was withdrawn." };
     }
@@ -339,7 +342,8 @@ export async function submitAndVerifyRemove({
 
   const record = (signature) => {
     try {
-      saveRemoveAttempt(buildRemoveAttempt({ ...attemptFields, signature, blockhash }));
+      // The blockhash the SIGNED transaction actually carries (it may have been refreshed right before signing).
+      saveRemoveAttempt(buildRemoveAttempt({ ...attemptFields, signature, blockhash: transaction?.recentBlockhash || blockhash }));
       attemptSaved = true;
     } catch (err) {
       console.warn("Couldn't save the withdrawal recovery record:", err);
@@ -359,9 +363,12 @@ export async function submitAndVerifyRemove({
       },
       onStage: (stage) => {
         // The signature is known as soon as the wallet has signed: save it before broadcasting.
-        if (stage === "submitting" && signedTransaction?.signatures?.[0]) {
+        // A web3.js legacy Transaction keeps { publicKey, signature } pairs; a versioned one keeps raw bytes.
+        const first = signedTransaction?.signatures?.[0];
+        const sigBytes = first?.signature ?? first;
+        if (stage === "submitting" && sigBytes && sigBytes.length === 64 && Array.from(sigBytes).some((b) => b !== 0)) {
           try {
-            record(base58Encode(signedTransaction.signatures[0]));
+            record(base58Encode(sigBytes));
           } catch {
             // Falls back to the authoritative onSubmitted record below.
           }

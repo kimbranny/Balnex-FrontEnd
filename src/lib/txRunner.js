@@ -883,7 +883,7 @@ async function signSendConfirmInner({ connection, transaction, signTransaction, 
       const lastValid = tl.lastValidBlockHeight ?? transaction.lastValidBlockHeight ?? null;
       tl.blockhashValidAfterSigning = stillValid;
       if (stillValid === false || (lastValid != null && nowHeight.height != null && nowHeight.height > lastValid)) {
-        throw new StageError("signing", "The blockhash expired while your wallet was open. Nothing was sent. Tap Review pool cost to rebuild the transaction, then sign again.", { submitted: false, staleAfterSigning: true, requiresUserAction: true });
+        throw new StageError("signing", "The blockhash expired while your wallet was open. Nothing was sent and nothing will be re-sent. Review again to build a fresh transaction, then sign again.", { submitted: false, staleAfterSigning: true, requiresUserAction: true });
       }
     }
     onStage?.("submitting");

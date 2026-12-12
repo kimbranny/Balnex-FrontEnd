@@ -4,7 +4,8 @@ import { poolSides, sideLabel } from "../lib/addLiquidity";
 import { LIQUIDITY_ATTEMPT_EVENTS, otherFlowBlock } from "../lib/liquidityGuard";
 import { assertExpectedNetwork, clusterLabel } from "../lib/network";
 import { fetchPoolBalances } from "../lib/poolBalances";
-import { loadPoolState, prepareRemoveLiquidity, readLpAccounts } from "../lib/raydium";
+import { applyComputeBudget, loadPoolState, prepareRemoveLiquidity, readLpAccounts } from "../lib/raydium";
+import { MARGIN_PERCENT, MAX_NETWORK_FEE_LAMPORTS, PRIORITY_MICROLAMPORTS, limitFromSimulation } from "../lib/computeBudget";
 import {
   REMOVE_SLIPPAGE_OPTIONS,
   burnForPercent,
@@ -19,7 +20,7 @@ import {
   submitAndVerifyRemove,
   updateRemoveAttempt,
 } from "../lib/removeLiquidity";
-import { StageError, inspectTransaction, messageOf, signSendConfirm, simulateWithCost, toFailure } from "../lib/txRunner";
+import { StageError, describeFee, inspectTransaction, messageOf, signSendConfirm, simulateWithCost, toFailure } from "../lib/txRunner";
 import { explorerTx, shorten } from "../lib/utils";
 import Diagnostics from "./Diagnostics";
 
@@ -172,7 +173,7 @@ export default function RemoveLiquidity({
       const tx = prepared.built.transaction;
 
       setStage("Inspecting the transaction…");
-      const inspection = await inspectTransaction(connection, tx, publicKey, prepared.programId);
+      let inspection = await inspectTransaction(connection, tx, publicKey, prepared.programId);
       const diagnostics = {
         pool: poolId,
         cpmmProgram: prepared.programId,
@@ -201,6 +202,32 @@ export default function RemoveLiquidity({
         if (simErr instanceof StageError) simErr.details = { ...simErr.details, inspection, extra: diagnostics };
         throw simErr;
       }
+      // BALNEX-owned compute budget (Devnet legacy only), built BEFORE the review: SetComputeUnitPrice(0) then SetComputeUnitLimit
+      // (simulated units + margin). The transaction is then inspected and simulated again exactly as it will be signed, so the
+      // user reviews the complete transaction. With a price instruction present Phantom adds nothing of its own.
+      let budget = null;
+      if (inspection.version === "legacy" && CLUSTER === "devnet") {
+        let units;
+        try {
+          units = limitFromSimulation(sim.unitsConsumed);
+        } catch (budgetErr) {
+          throw new StageError("simulation", budgetErr.message, { submitted: false, inspection, extra: diagnostics });
+        }
+        applyComputeBudget(tx, { units, microLamports: PRIORITY_MICROLAMPORTS });
+        budget = { units, microLamports: PRIORITY_MICROLAMPORTS, simulatedUnits: sim.unitsConsumed, marginPercent: MARGIN_PERCENT };
+        inspection = await inspectTransaction(connection, tx, publicKey, prepared.programId);
+        if (inspection.problems.length) {
+          throw new StageError("prepare", `Transaction check failed: ${inspection.problems.join(" ")}`, { submitted: false, inspection, extra: diagnostics });
+        }
+        try {
+          sim = await simulateWithCost(connection, tx, publicKey);
+        } catch (simErr) {
+          if (simErr instanceof StageError) simErr.details = { ...simErr.details, inspection, extra: diagnostics };
+          throw simErr;
+        }
+        budget.finalSimulatedUnits = sim.unitsConsumed;
+        diagnostics.budget = budget;
+      }
       let networkFee = null;
       try {
         const fee = await connection.getFeeForMessage(messageOf(tx), "confirmed");
@@ -208,10 +235,25 @@ export default function RemoveLiquidity({
       } catch {
         // Shown as unavailable rather than guessed.
       }
+      if (budget) {
+        // The fee must be known, must equal what BALNEX computes from the message itself, and must be under the absolute ceiling.
+        let local = null;
+        try {
+          local = describeFee(tx);
+        } catch {
+          local = null;
+        }
+        if (networkFee == null || local?.total !== networkFee) {
+          throw new StageError("prepare", `The fee BALNEX computed from the transaction (${local?.total ?? "unknown"}) doesn't match the network's (${networkFee ?? "unavailable"}). Nothing was sent.`, { submitted: false, feeMismatch: true, inspection, extra: diagnostics });
+        }
+        if (networkFee > MAX_NETWORK_FEE_LAMPORTS) {
+          throw new StageError("prepare", `The network fee (${networkFee} lamports) is above BALNEX's ${MAX_NETWORK_FEE_LAMPORTS}-lamport safety ceiling. Nothing was signed or sent.`, { submitted: false, feeCapExceeded: true, inspection, extra: diagnostics });
+        }
+      }
       const ataCreations = inspection.instructions.filter((i) => i.program === "Associated Token").length;
 
       setLive((prev) => (prev ? { ...prev, state: prepared.state, lpView } : prev));
-      setReview({ prepared, plan, lpView, inspection, diagnostics, sim, networkFee, ataCreations, builtAt: Date.now() });
+      setReview({ prepared, plan, lpView, inspection, diagnostics, sim, networkFee, budget, ataCreations, builtAt: Date.now() });
     } catch (err) {
       setFailure(failureView(err));
       notify("Couldn't prepare the withdrawal. Nothing was sent.", "error");
@@ -254,7 +296,7 @@ export default function RemoveLiquidity({
 
       const labels = { a: labelA, b: labelB };
       const stageLabels = {
-        signing: "Waiting for Phantom approval…",
+        signing: "Waiting for Phantom approval… approve within about 30 seconds or it expires (nothing is sent)",
         "signing-alt": "Waiting for Phantom sign-and-send…",
         submitting: "Sending…",
         confirming: "Waiting for confirmation…",
@@ -265,7 +307,19 @@ export default function RemoveLiquidity({
         transaction: review.prepared.built.transaction,
         signTransaction,
         sendTransaction,
-        signSendConfirm: (args) => signSendConfirm({ ...args, context: { inspection: review.inspection, transactionFormat: review.inspection.version, extra: review.diagnostics } }),
+        signSendConfirm: (args) =>
+          signSendConfirm({
+            ...args,
+            context: { inspection: review.inspection, transactionFormat: review.inspection.version, extra: review.diagnostics },
+            // Devnet legacy with BALNEX's own budget: the freshest blockhash goes in right before Phantom opens (reviewed fee must not
+            // rise), the signed message must be byte-for-byte the reviewed one, the 10,000-lamport ceiling applies before and after
+            // signing, and a blockhash that died while Phantom was open stops everything before it is sent.
+            refreshBlockhash: Boolean(review.budget),
+            reviewedFeeLamports: review.budget ? review.networkFee : null,
+            enforceIntegrity: Boolean(review.budget),
+            expectedBudget: review.budget ? { units: review.budget.units, microLamports: review.budget.microLamports } : null,
+            maxFeeLamports: review.budget ? MAX_NETWORK_FEE_LAMPORTS : null,
+          }),
         method,
         onStage: (name) => setStage(stageLabels[name] || ""),
         attemptFields: {
