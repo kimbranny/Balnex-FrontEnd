@@ -5,6 +5,7 @@
 // It never touches private keys; the wallet signs inside the wallet app.
 import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { feeFromMessage, hasExactPriceThenLimit } from "./computeBudget";
+import { beginTxActivity } from "./txActivity";
 
 const KNOWN_PROGRAMS = {
   [SystemProgram.programId.toBase58()]: "System",
@@ -382,7 +383,7 @@ async function fetchFailureDetails(connection, signature) {
 //   "signAndSend" Phantom's own sign-and-send (only when the user picks it after a failure)
 // Exactly ONE wallet request is made per call. After any failure (including Phantom's -32603)
 // nothing is retried here; the caller must rebuild from fresh chain state on user request.
-export async function signSendConfirm({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method = "sign", context = {}, refreshBlockhash = false, reviewedFeeLamports = null, enforceIntegrity = false, expectedBudget = null, maxFeeLamports = null, onBeforeSend = null, confirmTimeoutMs = 90000 }) {
+async function signSendConfirmWork({ connection, transaction, signTransaction, sendTransaction, onStage, onSubmitted, method = "sign", context = {}, refreshBlockhash = false, reviewedFeeLamports = null, enforceIntegrity = false, expectedBudget = null, maxFeeLamports = null, onBeforeSend = null, confirmTimeoutMs = 90000 }) {
   const message = messageOf(transaction);
   // Timing facts for failure reports: which endpoint, which blockhash, how old it was, block heights at each step.
   const timeline = {
@@ -402,6 +403,17 @@ export async function signSendConfirm({ connection, transaction, signTransaction
       err.details = { ...context, timeline, ...err.details };
     }
     throw err;
+  }
+}
+
+// The whole of signing, sending and confirming is one "transaction in progress" window: unrelated wallet prompts (the launch
+// lock's message signatures) wait until it ends. This changes nothing about the transaction itself.
+export async function signSendConfirm(args) {
+  const end = beginTxActivity();
+  try {
+    return await signSendConfirmWork(args);
+  } finally {
+    end();
   }
 }
 

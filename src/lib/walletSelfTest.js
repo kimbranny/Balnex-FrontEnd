@@ -1,6 +1,7 @@
 import { SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { assertExpectedNetwork } from "./network";
 import { isUserRejection } from "./tokenCreation";
+import { beginTxActivity } from "./txActivity";
 
 // Wallet signing diagnostic. It asks the connected wallet to SIGN (never send) a harmless 1-lamport
 // self-transfer, once as a legacy message, once as a V0 message without a lookup table, and once as a V0 message
@@ -236,7 +237,14 @@ async function trySign({ connection, publicKey, signTransaction, format, lookupT
     };
     out.checked = assertHarmless(tx, publicKey, format, lookupTable, extraStatic); // throws (and the wallet is not asked) if anything differs
     out.method = "signTransaction";
-    const signed = await signTransaction(tx);
+    // A wallet prompt is open: the launch lock must not open another one meanwhile.
+    let signed;
+    const endActivity = beginTxActivity();
+    try {
+      signed = await signTransaction(tx);
+    } finally {
+      endActivity();
+    }
     if (signerSignature(signed, publicKey)) {
       out.result = "signed";
       out.message = "Wallet returned a signed transaction. It was not sent.";

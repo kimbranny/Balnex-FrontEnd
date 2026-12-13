@@ -170,7 +170,7 @@ for (const [label, stage, post] of [["pool", "poolPending", "TOKEN_CREATED"]]) {
 { const w = world(); await upTo(w, "poolPending"); w.pool = { ok: false, reason: "not_found" }; w.heights.finalized = 151; w.txs.set(SIG_POOL, { state: "confirmed" });
   const r = await w.raw({ action: "reconcile" }); t.ok("expired height but the transaction DID land -> never reverted", w.state() !== "TOKEN_CREATED"); void r; }
 { const w = world(); await upTo(w, "poolPending"); w.pool = { ok: false, reason: "not_found" }; w.heights.finalized = 151; w.down = false;
-  const orig = w.chain.txCheck; let n = 0; w.chain.txCheck = async (s) => (++n === 1 ? { state: "notfound" } : { state: "confirmed" });
+  const orig = w.chain.txCheck; let n = 0; w.chain.txCheck = async () => (++n === 1 ? { state: "notfound" } : { state: "confirmed" });
   await w.raw({ action: "reconcile" }); t.ok("a transaction that appears on the second look is not declared expired", w.state() !== "TOKEN_CREATED"); w.chain.txCheck = orig; }
 { const w = world(); await upTo(w, "poolRunning"); await w.signed(A, { action: "removalPending", wallet: A.address, mint: MINT, signature: SIG_REM, lastValidBlockHeight: 150 });
   t.ok("(removal pending recorded)", w.state() === "REMOVAL_PENDING");

@@ -162,9 +162,14 @@ export const getRemoveAttemptToShow = (wallet, poolId) => {
 };
 
 export function saveRemoveAttempt(attempt) {
-  // Global lock: REMOVAL_PENDING (a pending transaction, never success). Best effort; the server verifies the outcome itself.
-  if (attempt?.signature) reportLock("removalPending", { wallet: attempt.wallet, mint: attempt.mint, signature: attempt.signature, lastValidBlockHeight: attempt.lastValidBlockHeight ?? null });
+  // The recovery record is saved FIRST; only then is the lock told (it can never prevent the record from existing).
   writeRemoves([attempt, ...readRemoves().filter((r) => !(r.wallet === attempt.wallet && r.poolId === attempt.poolId))]);
+  // Global lock: REMOVAL_PENDING (a pending transaction, never success). Best effort; the server verifies the outcome itself.
+  try {
+    if (attempt?.signature) reportLock("removalPending", { wallet: attempt.wallet, mint: attempt.mint, signature: attempt.signature, lastValidBlockHeight: attempt.lastValidBlockHeight ?? null });
+  } catch {
+    // Reporting is best effort.
+  }
 }
 
 export function updateRemoveAttempt(wallet, poolId, patch) {

@@ -242,9 +242,14 @@ export const getAddAttemptToShow = (wallet, poolId) => {
 };
 
 export function saveAddAttempt(attempt) {
-  // Global lock: ADD_LIQUIDITY_PENDING (a pending transaction, never success). Best effort and queued; never delays the send.
-  if (attempt?.signature && attempt.mint) reportLock("addPending", { wallet: attempt.wallet, mint: attempt.mint, signature: attempt.signature, lastValidBlockHeight: attempt.lastValidBlockHeight ?? null });
+  // The recovery record is saved FIRST; only then is the lock told (it can never prevent the record from existing).
   writeAdds([attempt, ...readAdds().filter((r) => !(r.wallet === attempt.wallet && r.poolId === attempt.poolId))]);
+  // Global lock: ADD_LIQUIDITY_PENDING (a pending transaction, never success). Best effort and queued; never delays the send.
+  try {
+    if (attempt?.signature && attempt.mint) reportLock("addPending", { wallet: attempt.wallet, mint: attempt.mint, signature: attempt.signature, lastValidBlockHeight: attempt.lastValidBlockHeight ?? null });
+  } catch {
+    // Reporting is best effort.
+  }
 }
 
 export function updateAddAttempt(wallet, poolId, patch) {

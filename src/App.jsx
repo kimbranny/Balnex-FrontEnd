@@ -23,7 +23,7 @@ import { useWalletTokens } from "./lib/useWalletTokens";
 import Liquidity from "./pages/Liquidity";
 import LaunchCard from "./components/LaunchCard";
 import { getActiveLaunch, startLaunch, useActiveLaunch } from "./lib/launch";
-import { acquireGlobalLock, releaseReservation, setLifecycleSigner } from "./lib/lifecycleClient";
+import { acquireGlobalLock, reconcileOnLoad, releaseReservation, setLifecycleSigner } from "./lib/lifecycleClient";
 import LockAuthNotice from "./components/LockAuthNotice";
 import { createMetadataInstruction, readMetadata } from "./lib/metadata";
 import { dataUrlToImage, markUploadUsed, metadataDropProblem, prepareMetadata, validateImage, verifyTokenMetadata } from "./lib/tokenMetadata";
@@ -125,7 +125,25 @@ export default function App() {
   // The connected wallet authorises launch-lock updates by signing a MESSAGE (never a transaction). Waiting updates are retried
   // only by the person (the "Authorise now" button), never by an automatic prompt.
   useEffect(() => {
-    setLifecycleSigner(walletAddress && typeof signMessage === "function" ? { wallet: walletAddress, signMessage, readBlockHeight: () => connection.getBlockHeight("confirmed") } : walletAddress ? { wallet: walletAddress, signMessage: null } : null);
+    setLifecycleSigner(
+      walletAddress && typeof signMessage === "function"
+        ? {
+            wallet: walletAddress,
+            signMessage,
+            readBlockHeight: () => connection.getBlockHeight("confirmed"),
+            // A withdrawal is only reported to the lock once it is finalized; until then no prompt opens.
+            isFinalized: async (signature) => {
+              const { value } = await connection.getSignatureStatuses([signature], { searchTransactionHistory: true });
+              return value?.[0]?.confirmationStatus === "finalized";
+            },
+          }
+        : walletAddress
+          ? { wallet: walletAddress, signMessage: null }
+          : null
+    );
+    // If the shared lock is waiting on this wallet's pending operation (e.g. a withdrawal that has finalized since), let the server
+    // settle it from the chain. Unsigned; the server applies only what the chain proves.
+    if (walletAddress) reconcileOnLoad(walletAddress).catch(() => {});
   }, [walletAddress, signMessage, connection]);
   const launch = useActiveLaunch(walletAddress);
   const creatingRef = useRef(false);

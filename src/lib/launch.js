@@ -119,9 +119,10 @@ function update(wallet, mint, patch, onlyFrom = ["launch_pending"]) {
 // Pool + initial liquidity verified on-chain. The wallet STAYS locked: the same record is
 // updated in place (never a second record) and only liquidity removal unlocks it.
 export function markLiquidityCreated(wallet, mint, details = {}) {
-  // Global lock: the server re-verifies the pool on-chain; this report cannot advance it by itself.
+  const changed = update(wallet, mint, { status: "liquidity_created", poolType: "Raydium CPMM", ...details, liquidityCreatedAt: Date.now() });
+  // Global lock (after the local record is saved): the server re-verifies the pool on-chain; this report cannot advance it by itself.
   reportLock("poolRunning", { wallet, mint, poolId: details.poolId, lpMint: details.lpMint });
-  return update(wallet, mint, { status: "liquidity_created", poolType: "Raydium CPMM", ...details, liquidityCreatedAt: Date.now() });
+  return changed;
 }
 
 // Call ONLY after a removal transaction is confirmed on-chain and the wallet's LP position
@@ -129,19 +130,22 @@ export function markLiquidityCreated(wallet, mint, details = {}) {
 export function markLiquidityRemoved(wallet, mint, removalSignature, extra = {}) {
   // Global lock: only released if the server itself confirms the transaction and reads the LP balance as zero.
   const { lastValidBlockHeight, ...recordExtra } = extra;
-  if (removalSignature) reportLock("removalVerified", { wallet, mint, signature: removalSignature, lastValidBlockHeight });
-  return update(
+  const changed = update(
     wallet,
     mint,
     { status: "completed", removalSignature: removalSignature || null, removalStatus: "confirmed", removedAt: Date.now(), ...recordExtra },
     ["liquidity_created"]
   );
+  // Global lock (after the local record is saved): only released if the server itself finalizes the check and reads the LP as zero.
+  if (removalSignature) reportLock("removalVerified", { wallet, mint, signature: removalSignature, lastValidBlockHeight });
+  return changed;
 }
 
 // Abandoning is only possible before a pool exists.
 export function abandonLaunch(wallet, mint, extra = {}) {
+  const changed = update(wallet, mint, { status: "abandoned", abandonedAt: Date.now(), ...extra }, ["launch_pending"]);
   reportLock("abandon", { wallet, mint });
-  return update(wallet, mint, { status: "abandoned", abandonedAt: Date.now(), ...extra }, ["launch_pending"]);
+  return changed;
 }
 
 // All launch records for a wallet (one per mint), reactive to changes.

@@ -1,6 +1,7 @@
 import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { assertExpectedNetwork } from "./network";
 import { isUserRejection } from "./tokenCreation";
+import { beginTxActivity } from "./txActivity";
 import { restrictConnection } from "./walletSelfTest";
 import { COMPUTE_BUDGET_PROGRAM_ID, budgetInstructionSpecs, feeFromMessage } from "./computeBudget";
 
@@ -142,7 +143,13 @@ async function runVariant({ connection, publicKey, signTransaction, variant }) {
     out.reviewedFeeBeforeWallet = assertWithinFeeCap(built.message); // throws (wallet not asked) above the cap
     const reviewed = snapshotMessage(built.message);
     out.method = "signTransaction";
-    const signed = await signTransaction(built);
+    let signed;
+    const endActivity = beginTxActivity(); // a wallet prompt is open: the launch lock must not open another one meanwhile
+    try {
+      signed = await signTransaction(built);
+    } finally {
+      endActivity();
+    }
     const signedBytes = signed?.message?.serialize?.() ?? null;
     out.comparison = signed?.message ? compareReviewedAndSigned({ reviewed, signedBytes, signed: signed.message }) : null;
     out.result = out.comparison ? out.comparison.outcome : "no-transaction-returned";

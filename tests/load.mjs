@@ -20,7 +20,11 @@ export async function loadSrc(file, prelude = "") {
   // module itself defines reportLock, so no test ever reaches a real network.
   const stub = /\breportLock\(/.test(src) && !/function reportLock|reportLock\s*=/.test(src + prelude)
     ? "const reportLock = (...a) => { (globalThis.__lockReports ||= []).push(a); return Promise.resolve({ ok: true }); };\n" : "";
-  const code = stub + prelude + "\n" + src
+  // Modules that use the transaction-activity signal get the real (dependency-free) implementation; its state lives on globalThis,
+  // so every loaded copy shares one counter exactly like the real app.
+  const usesActivity = /\b(beginTxActivity|isTxActive|onTxIdle)\(/.test(src) && !/function (beginTxActivity|isTxActive|onTxIdle)/.test(src + prelude);
+  const activity = usesActivity ? fs.readFileSync(path.resolve("src/lib/txActivity.js"), "utf8").replace(/^export /gm, "") + "\n" : "";
+  const code = activity + stub + prelude + "\n" + src
     .replace(/import\s*\{[^}]*\}\s*from\s*"\.\.\/config";?/g, 'const CLUSTER = "devnet";')
     .replace(/^import .*$/gm, "");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "balnex-test-"));

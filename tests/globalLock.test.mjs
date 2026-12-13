@@ -8,7 +8,7 @@ import { RESERVE_MS, isLocked, transition } from "../src/lib/lifecycleMachine.js
 const t = makeRunner();
 const A = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefgh"; // 41 chars, valid base58
 const id = (c, n = 44) => (c.repeat(n)).slice(0, n).replace(/[0OIl]/g, "9");
-const W1 = id("A"), W2 = id("B"), MINT = id("M"), MINT2 = id("N"), POOL = id("P"), LP = id("L"), CPMM = "DRaycpLY18LhpbydsBWbVJtxpNv9oXPgjRSfpF2bWpYb";
+const W1 = id("A"), W2 = id("B"), MINT = id("M"), MINT2 = id("N"), POOL = id("P"), LP = id("L");
 const sig = (c) => id(c, 88);
 const SIG_POOL = sig("p"), SIG_REM = sig("r"), SIG_ADD = sig("a"), SIG_TOK = sig("t");
 void A;
