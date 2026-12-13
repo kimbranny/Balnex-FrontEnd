@@ -23,7 +23,8 @@ import { useWalletTokens } from "./lib/useWalletTokens";
 import Liquidity from "./pages/Liquidity";
 import LaunchCard from "./components/LaunchCard";
 import { getActiveLaunch, startLaunch, useActiveLaunch } from "./lib/launch";
-import { acquireGlobalLock, releaseReservation } from "./lib/lifecycleClient";
+import { acquireGlobalLock, releaseReservation, setLifecycleSigner } from "./lib/lifecycleClient";
+import LockAuthNotice from "./components/LockAuthNotice";
 import { createMetadataInstruction, readMetadata } from "./lib/metadata";
 import { dataUrlToImage, markUploadUsed, metadataDropProblem, prepareMetadata, validateImage, verifyTokenMetadata } from "./lib/tokenMetadata";
 import { MAX_NAME_BYTES, MAX_SYMBOL_BYTES } from "./lib/metadataCodec";
@@ -113,13 +114,19 @@ const GUIDE = [
 
 export default function App() {
   const { connection } = useConnection();
-  const { publicKey, connected, signTransaction } = useWallet();
+  const { publicKey, connected, signTransaction, signMessage } = useWallet();
   const { open: openConnect } = useConnectSheet();
   const notify = useToast();
   const walletTokens = useWalletTokens();
 
   // One unfinished launch per wallet (per network). See lib/launch.js.
   const walletAddress = publicKey ? publicKey.toBase58() : "";
+
+  // The connected wallet authorises launch-lock updates by signing a MESSAGE (never a transaction). Waiting updates are retried
+  // only by the person (the "Authorise now" button), never by an automatic prompt.
+  useEffect(() => {
+    setLifecycleSigner(walletAddress && typeof signMessage === "function" ? { wallet: walletAddress, signMessage, readBlockHeight: () => connection.getBlockHeight("confirmed") } : walletAddress ? { wallet: walletAddress, signMessage: null } : null);
+  }, [walletAddress, signMessage, connection]);
   const launch = useActiveLaunch(walletAddress);
   const creatingRef = useRef(false);
   const prevLaunch = useRef(null);
@@ -889,6 +896,7 @@ export default function App() {
 
       <main className="main">
         <NetworkBanner />
+        <LockAuthNotice />
 
         {/* CREATE TOKEN */}
         {page === "create" && launch && (

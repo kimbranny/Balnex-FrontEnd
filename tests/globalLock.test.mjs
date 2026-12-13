@@ -2,7 +2,7 @@
 // Global single-token lifecycle lock: state machine, atomic acquisition, persistence, recovery, and the client's fail-closed behaviour.
 import fs from "node:fs";
 import { makeRunner, loadSrc } from "./load.mjs";
-import { applyRequest, createHandler, createMemoryStore, createUpstashStore, parseRequest } from "../server/lifecycleLock.js";
+import { applyRequest, challengeMessage, createHandler, createMemoryStore, createUpstashStore, parseRequest, scopeOf } from "../server/lifecycleLock.js";
 import { RESERVE_MS, isLocked, transition } from "../src/lib/lifecycleMachine.js";
 
 const t = makeRunner();
@@ -192,25 +192,32 @@ void transition;
 const CLIENT = fs.readFileSync("src/lib/lifecycleClient.js", "utf8");
 { globalThis.localStorage = { s: {}, getItem(k) { return this.s[k] ?? null; }, setItem(k, v) { this.s[k] = v; }, removeItem(k) { delete this.s[k]; } };
   const C = await loadSrc("lib/lifecycleClient.js");
-  const ok = (body, status = 200) => async () => ({ ok: status < 400, status, json: async () => body });
+  const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
+  // A server stand-in that issues a correctly worded challenge and then gives `reply` to the signed request.
+  const server = (reply, status = 200) => async (url, init) => {
+    const b = JSON.parse(init.body);
+    if (b.action === "challenge") { const scope = scopeOf(b.forAction, b); return json({ ok: true, nonce: "n".repeat(20), expires: 1, message: challengeMessage({ cluster: "devnet", scope, nonce: "n".repeat(20), expires: 1 }) }); }
+    return json(reply, status);
+  };
+  const signMessage = async () => new Uint8Array(64).fill(7);
   const lockedView = { ok: false, reason: "locked", state: "POOL_RUNNING", holder: W2, view: { state: "POOL_RUNNING" } };
-  const r1 = await C.acquireGlobalLock(W1, { fetchImpl: ok({ ok: true, state: "TOKEN_RESERVED" }) });
+  const r1 = await C.acquireGlobalLock(W1, { signMessage, fetchImpl: server({ ok: true, state: "TOKEN_RESERVED" }) });
   t.ok("client: acquired -> reservation remembered", r1.ok && r1.enforced && Object.keys(globalThis.localStorage.s).length === 1);
-  const r2 = await C.acquireGlobalLock(W1, { fetchImpl: ok(lockedView) });
+  const r2 = await C.acquireGlobalLock(W1, { signMessage, fetchImpl: server(lockedView) });
   t.ok("client: held by another launch -> blocked with an explanation", !r2.ok && r2.reason === "locked" && /one active launch at a time/.test(r2.message));
-  const r3 = await C.acquireGlobalLock(W1, { fetchImpl: async () => { throw new TypeError("fetch failed"); } });
+  const r3 = await C.acquireGlobalLock(W1, { signMessage, fetchImpl: async () => { throw new TypeError("fetch failed"); } });
   t.ok("client: network failure FAILS CLOSED (no launch, nothing created)", !r3.ok && r3.reason === "unavailable" && /Nothing was created/.test(r3.message));
-  const r4 = await C.acquireGlobalLock(W1, { fetchImpl: ok({ error: { code: "not_configured", message: "x" } }, 503) });
+  const r4 = await C.acquireGlobalLock(W1, { signMessage, fetchImpl: async () => json({ error: { code: "not_configured", message: "x" } }, 503) });
   t.ok("client: store not configured fails closed", !r4.ok && r4.reason === "not_configured");
-  const r5 = await C.acquireGlobalLock(W1, { fetchImpl: ok({ error: { code: "store_unavailable" } }, 503) });
+  const r5 = await C.acquireGlobalLock(W1, { signMessage, fetchImpl: server({ error: { code: "store_unavailable" } }, 503) });
   t.ok("client: server error fails closed", !r5.ok && r5.reason === "unavailable");
-  const r6 = await C.acquireGlobalLock(W1, { fetchImpl: async () => ({ ok: true, json: async () => { throw new Error("bad json"); } }) });
+  const r6 = await C.acquireGlobalLock(W1, { signMessage, fetchImpl: async () => ({ ok: true, json: async () => { throw new Error("bad json") } }) });
   t.ok("client: unreadable answer fails closed", !r6.ok);
-  const rel = await C.releaseReservation({ fetchImpl: ok({ ok: true, state: "UNLOCKED" }) });
+  const rel = await C.releaseReservation({ wallet: W1, signMessage, fetchImpl: server({ ok: true, state: "UNLOCKED" }) });
   t.ok("client: release sends the remembered reservation id and forgets it", rel.ok && Object.keys(globalThis.localStorage.s).length === 0);
   t.ok("client: Mainnet is never locked (not enforced)", C.lockEnforced("mainnet-beta") === false && C.lockEnforced("devnet") === true);
-  const rep = await C.reportLock("poolRunning", { wallet: W1 }, { fetchImpl: async () => { throw new Error("down"); } });
-  t.ok("client: a failed report never throws", rep.ok === false); }
+  const rep = await C.reportLock("poolRunning", { wallet: W1, mint: MINT, poolId: POOL }, { fetchImpl: async () => { throw new Error("down"); } });
+  t.ok("client: a report with no signer never throws and stays queued", rep.ok === false && rep.queued === true); }
 
 // ---- wiring guards ----
 { const app = fs.readFileSync("src/App.jsx", "utf8"), launch = fs.readFileSync("src/lib/launch.js", "utf8"), pools = fs.readFileSync("src/lib/pools.js", "utf8"), rem = fs.readFileSync("src/lib/removeLiquidity.js", "utf8");

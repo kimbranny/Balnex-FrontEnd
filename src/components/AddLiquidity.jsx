@@ -339,6 +339,7 @@ export default function AddLiquidity({
         attemptFields: {
           wallet,
           poolId,
+          mint: pools.find((p) => p.record.poolId === poolId)?.record.mint,
           lpMint: state.poolInfo.lpMint.address,
           plan: review.plan,
           labels,

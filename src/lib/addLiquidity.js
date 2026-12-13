@@ -15,6 +15,7 @@
 //   failed     landed with an on-chain error: nothing was added.              (safe to retry)
 //   expired    blockhash expired and the transaction never landed.            (safe to retry)
 import { CLUSTER } from "../config";
+import { reportLock } from "./lifecycleClient";
 import { base58Encode, isDefiniteSubmissionRejection, isUserRejection, withTimeout } from "./tokenCreation";
 
 // SOL kept back for network fees, the LP token account rent (if the wallet has none yet) and the
@@ -241,6 +242,8 @@ export const getAddAttemptToShow = (wallet, poolId) => {
 };
 
 export function saveAddAttempt(attempt) {
+  // Global lock: ADD_LIQUIDITY_PENDING (a pending transaction, never success). Best effort and queued; never delays the send.
+  if (attempt?.signature && attempt.mint) reportLock("addPending", { wallet: attempt.wallet, mint: attempt.mint, signature: attempt.signature, lastValidBlockHeight: attempt.lastValidBlockHeight ?? null });
   writeAdds([attempt, ...readAdds().filter((r) => !(r.wallet === attempt.wallet && r.poolId === attempt.poolId))]);
 }
 
@@ -253,14 +256,16 @@ export function removeAddAttempt(wallet, poolId) {
 }
 
 // Amounts are stored as strings (BigInt isn't JSON-safe). Only public data; never keys.
-export function buildAddAttempt({ wallet, poolId, lpMint, signature, blockhash, plan, labels, lpBefore, slippage, now = Date.now() }) {
+export function buildAddAttempt({ wallet, poolId, mint, lpMint, signature, blockhash, lastValidBlockHeight, plan, labels, lpBefore, slippage, now = Date.now() }) {
   return {
     wallet,
     poolId,
     cluster: CLUSTER,
     lpMint,
     signature,
+    mint: mint || null,
     blockhash: blockhash || null,
+    lastValidBlockHeight: Number.isSafeInteger(lastValidBlockHeight) ? lastValidBlockHeight : null,
     status: "submitted",
     baseIn: plan.baseIn,
     inputRaw: String(plan.inputRaw),
@@ -402,7 +407,7 @@ export async function submitAndVerifyAdd({
 
   const record = (signature) => {
     try {
-      saveAddAttempt(buildAddAttempt({ ...attemptFields, signature, blockhash }));
+      saveAddAttempt(buildAddAttempt({ ...attemptFields, signature, blockhash, lastValidBlockHeight: transaction?.lastValidBlockHeight }));
       attemptSaved = true;
     } catch (err) {
       console.warn("Couldn't save the add-liquidity recovery record:", err);
@@ -462,7 +467,7 @@ export async function submitAndVerifyAdd({
 
   let settled;
   try {
-    const saved = getUnresolvedAdd(wallet, poolId) || buildAddAttempt({ ...attemptFields, signature, blockhash });
+    const saved = getUnresolvedAdd(wallet, poolId) || buildAddAttempt({ ...attemptFields, signature, blockhash, lastValidBlockHeight: transaction?.lastValidBlockHeight });
     settled = await resolveAddAttempt(connection, { ...saved, signature }, { readLpRaw, timeoutMs });
   } catch (err) {
     console.warn("Add-liquidity verification unavailable:", err);

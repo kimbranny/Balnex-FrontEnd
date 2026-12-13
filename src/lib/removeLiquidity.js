@@ -163,7 +163,7 @@ export const getRemoveAttemptToShow = (wallet, poolId) => {
 
 export function saveRemoveAttempt(attempt) {
   // Global lock: REMOVAL_PENDING (a pending transaction, never success). Best effort; the server verifies the outcome itself.
-  if (attempt?.signature) reportLock("removalPending", { wallet: attempt.wallet, mint: attempt.mint, poolId: attempt.poolId, lpMint: attempt.lpMint, signature: attempt.signature });
+  if (attempt?.signature) reportLock("removalPending", { wallet: attempt.wallet, mint: attempt.mint, signature: attempt.signature, lastValidBlockHeight: attempt.lastValidBlockHeight ?? null });
   writeRemoves([attempt, ...readRemoves().filter((r) => !(r.wallet === attempt.wallet && r.poolId === attempt.poolId))]);
 }
 
@@ -176,7 +176,7 @@ export function removeRemoveAttempt(wallet, poolId) {
 }
 
 // Amounts are strings (BigInt isn't JSON-safe). Public data only; never keys.
-export function buildRemoveAttempt({ wallet, poolId, mint, lpMint, lpAccount, signature, blockhash, plan, labels, lpBefore, percent, slippage, now = Date.now() }) {
+export function buildRemoveAttempt({ wallet, poolId, mint, lpMint, lpAccount, signature, blockhash, lastValidBlockHeight, plan, labels, lpBefore, percent, slippage, now = Date.now() }) {
   return {
     wallet,
     poolId,
@@ -186,6 +186,7 @@ export function buildRemoveAttempt({ wallet, poolId, mint, lpMint, lpAccount, si
     lpAccount,
     signature,
     blockhash: blockhash || null,
+    lastValidBlockHeight: Number.isSafeInteger(lastValidBlockHeight) ? lastValidBlockHeight : null,
     status: "submitted",
     percent: percent ?? null,
     slippage,
@@ -346,7 +347,7 @@ export async function submitAndVerifyRemove({
   const record = (signature) => {
     try {
       // The blockhash the SIGNED transaction actually carries (it may have been refreshed right before signing).
-      saveRemoveAttempt(buildRemoveAttempt({ ...attemptFields, signature, blockhash: transaction?.recentBlockhash || blockhash }));
+      saveRemoveAttempt(buildRemoveAttempt({ ...attemptFields, signature, blockhash: transaction?.recentBlockhash || blockhash, lastValidBlockHeight: transaction?.lastValidBlockHeight }));
       attemptSaved = true;
     } catch (err) {
       console.warn("Couldn't save the withdrawal recovery record:", err);
@@ -407,7 +408,7 @@ export async function submitAndVerifyRemove({
 
   let settled;
   try {
-    const saved = getUnresolvedRemove(wallet, poolId) || buildRemoveAttempt({ ...attemptFields, signature, blockhash });
+    const saved = getUnresolvedRemove(wallet, poolId) || buildRemoveAttempt({ ...attemptFields, signature, blockhash, lastValidBlockHeight: transaction?.lastValidBlockHeight });
     settled = await resolveRemoveAttempt(connection, { ...saved, signature }, { readLpRaw, timeoutMs });
   } catch (err) {
     console.warn("Withdrawal verification unavailable:", err);

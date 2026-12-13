@@ -146,7 +146,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       // zero LP balance across all of the wallet's accounts. Partial withdrawals leave LP > 0 and never unlock.
       const attempt = getRemoveAttemptToShow(launch.wallet, rec.poolId);
       if (canUnlockLaunch({ attempt, verifiedStatus: v.status, totalLpRaw: v.lpRaw })) {
-        if (markLiquidityRemoved(launch.wallet, launch.mint, attempt.signature, { poolId: rec.poolId, reason: "withdrawal_verified" })) {
+        if (markLiquidityRemoved(launch.wallet, launch.mint, attempt.signature, { poolId: rec.poolId, reason: "withdrawal_verified", lastValidBlockHeight: attempt.lastValidBlockHeight ?? undefined })) {
           savePoolRecord({ ...rec, removalSignature: attempt.signature, removedAt: Date.now() });
           setRecordsVersion((n) => n + 1);
         }
@@ -310,7 +310,7 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
       return;
     }
     savePoolRecord({ ...record, removalSignature: signature, removedAt: Date.now() });
-    markLiquidityRemoved(record.owner, record.mint, signature, { poolId: record.poolId });
+    markLiquidityRemoved(record.owner, record.mint, signature, { poolId: record.poolId, lastValidBlockHeight: getRemoveAttemptToShow(record.owner, record.poolId)?.lastValidBlockHeight ?? undefined });
     setRecordsVersion((v) => v + 1);
     notify("All liquidity removed and confirmed on-chain. You can create your next token.", "success");
   }

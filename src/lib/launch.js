@@ -128,11 +128,12 @@ export function markLiquidityCreated(wallet, mint, details = {}) {
 // for the pool has been read back as zero (or the pool is verifiably empty).
 export function markLiquidityRemoved(wallet, mint, removalSignature, extra = {}) {
   // Global lock: only released if the server itself confirms the transaction and reads the LP balance as zero.
-  if (removalSignature) reportLock("removalVerified", { wallet, mint, signature: removalSignature, lpMint: extra.lpMint });
+  const { lastValidBlockHeight, ...recordExtra } = extra;
+  if (removalSignature) reportLock("removalVerified", { wallet, mint, signature: removalSignature, lastValidBlockHeight });
   return update(
     wallet,
     mint,
-    { status: "completed", removalSignature: removalSignature || null, removalStatus: "confirmed", removedAt: Date.now(), ...extra },
+    { status: "completed", removalSignature: removalSignature || null, removalStatus: "confirmed", removedAt: Date.now(), ...recordExtra },
     ["liquidity_created"]
   );
 }
