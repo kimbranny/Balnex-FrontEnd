@@ -620,3 +620,73 @@ export function resetLockAuthForTests({ keepStorage = false, opts } = {}) {
   view = { waiting: [], blocked: null, issues: [], working: false, storageOk: true, txActive: false };
 }
 
+// ---- "Register Existing Pool": read-only inspection, then (only after explicit confirmation) a signed adoption ----
+const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+export const isPoolAddress = (text) => B58.test(String(text || "").trim());
+
+const inspectMessage = (res) => {
+  switch (res?.reason) {
+    case "not_found":
+    case "account_not_found":
+      return "No pool was found at that address on Devnet.";
+    case "rate_limited":
+      return lockMessage(res);
+    case "unavailable":
+    case "unreadable":
+      return "The pool couldn't be read right now. Nothing was registered. Try again in a moment.";
+    default:
+      return `That address isn't a pool BALNEX can verify (${res?.reason || "unreadable"}). Nothing was registered.`;
+  }
+};
+
+// READ-ONLY: asks the server to look at a pool on-chain. Nothing is signed, nothing is recorded, nothing is locked.
+// The answer is informational (it may be up to ~15 seconds old); registering re-reads the chain itself.
+export async function inspectPoolReadOnly(poolRaw, opts) {
+  const poolId = String(poolRaw || "").trim();
+  if (!lockEnforced()) return { ok: false, reason: "not_enforced", message: "Only Devnet pools can be registered." };
+  if (!isPoolAddress(poolId)) return { ok: false, reason: "bad_address", message: "That doesn't look like a pool address." };
+  const res = await lockRequest({ action: "inspectPool", poolId }, opts);
+  if (!res || res.ok !== true || !res.evidence) return { ok: false, reason: res?.reason || "unavailable", message: inspectMessage(res) };
+  const e = res.evidence;
+  return {
+    ok: true,
+    poolId,
+    evidence: { poolId: e.poolId, mint: e.mint, creator: e.creator, lpMint: e.lpMint },
+    hasLiquidity: res.hasLiquidity === true,
+    drained: res.drained === true,
+    cached: res.cached === true,
+    ageMs: Number(res.ageMs) || 0,
+  };
+}
+
+const adoptMessage = (res) => {
+  switch (res?.reason) {
+    case "not_pool_creator":
+      return "Only the wallet that created this pool can register it. Switch to the creator's wallet.";
+    case "pool_not_verified":
+      return "The server couldn't verify this as a finalized Raydium pool yet. Nothing was registered.";
+    case "pool_has_no_liquidity":
+      return "This pool holds no liquidity, so there is nothing to protect and it wasn't registered.";
+    case "mint_not_found":
+      return "The pool's token couldn't be found on-chain. Nothing was registered.";
+    case "chain_unavailable":
+      return "The server couldn't read Devnet just now. Nothing was registered. Try again.";
+    case "not_authorised":
+    case "challenge_invalid":
+    case "bad_signature":
+      return lockMessage({ reason: "challenge_invalid" });
+    default:
+      return lockMessage(res);
+  }
+};
+
+// Registers an existing pool with the shared lock. The wallet signs ONE authorisation message for this exact pool (never a
+// transaction); the server then reads the pool at FINALIZED commitment itself and registers it only if it independently verifies
+// (creator == this wallet, real pool, token exists, liquidity present). Never retried automatically, never queued.
+export async function adoptExistingPool({ wallet, poolId, signMessage }, opts) {
+  if (!lockEnforced()) return { ok: false, reason: "not_enforced", message: "Only Devnet pools can be registered." };
+  if (!wallet || !isPoolAddress(poolId)) return { ok: false, reason: "bad_request", message: "That doesn't look like a pool address." };
+  const res = await signedLockRequest("adoptExisting", { wallet, signMessage, poolId: String(poolId).trim() }, opts);
+  if (res.ok) return { ok: true, state: res.state, evidence: res.evidence || null };
+  return { ok: false, reason: res.reason || "unavailable", message: adoptMessage(res), view: res.view || null };
+}

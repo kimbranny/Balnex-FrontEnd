@@ -49,6 +49,7 @@ import {
   verifyPoolAccount,
 } from "../lib/txRunner";
 import { fromRawUnits, shorten } from "../lib/utils";
+import RegisterPoolPanel from "../components/RegisterPoolPanel";
 
 const PLAN_MAX_AGE_MS = 40000;
 const BUFFER_LAMPORTS = 5000000n; // keep 0.005 SOL spare for fees
@@ -65,7 +66,7 @@ function tokenLabel(token) {
 
 export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
   const { connection } = useConnection();
-  const { publicKey, connected, wallet, signAllTransactions, signTransaction, sendTransaction } = useWallet();
+  const { publicKey, connected, wallet, signAllTransactions, signTransaction, sendTransaction, signMessage } = useWallet();
   const { open: openConnect } = useConnectSheet();
   const notify = useToast();
   const { lamports: walletLamports, error: balanceError, loading: balanceLoading, refresh: retryBalance } = useSolBalance();
@@ -982,6 +983,8 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
           )}
         </div>
       )}
+
+      {owner && !managingRecord && !addingActive && <RegisterPoolPanel wallet={owner} signMessage={signMessage} records={records} notify={notify} />}
 
       {showForm && !managingRecord && (
         <div className="guided-step">

@@ -54,6 +54,7 @@ export async function loadHarness() {
     fs.writeFileSync(entry, `export { default as Manage } from ${abs("src/pages/Manage.jsx")};
 export { default as Liquidity } from ${abs("src/pages/Liquidity.jsx")};
 export { default as NetworkBanner } from ${abs("src/components/NetworkBanner.jsx")};
+export { default as RegisterPoolPanel, RegisterPoolView } from ${abs("src/components/RegisterPoolPanel.jsx")};
 export { createElement } from "react";
 export { renderToStaticMarkup } from "react-dom/server";`);
     const out = path.join(dir, "bundle.mjs");

@@ -2658,3 +2658,20 @@ button, .primary, .secondary-button { max-width: 100%; }
 @media (prefers-reduced-motion: reduce) {
   .liquidity-theme * { transition: none !important; }
 }
+/* Register Existing Pool (Liquidity page only) */
+.liquidity-theme .register-pool { display: grid; gap: 10px; min-width: 0; }
+.liquidity-theme .register-pool-open { background: var(--lq-card); border: 1px solid var(--lq-border); border-radius: 18px; padding: 14px; }
+.liquidity-theme .register-pool-choices { display: grid; gap: 8px; }
+.liquidity-theme .register-choice {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0;
+  background: var(--lq-bg-2, #101a2b); color: var(--lq-text); border: 1px solid var(--lq-border); border-radius: 14px; padding: 10px 12px; text-align: left;
+}
+.liquidity-theme .register-choice span { color: var(--lq-muted); font-size: 0.85rem; overflow-wrap: anywhere; }
+.liquidity-theme .register-choice.selected { border-color: var(--lq-cyan); }
+.liquidity-theme .register-pool-details dl { display: grid; gap: 4px; margin: 0 0 8px; }
+.liquidity-theme .register-pool-details dt { color: var(--lq-muted); font-size: 0.8rem; margin-top: 6px; }
+.liquidity-theme .register-pool-details dd { margin: 0; overflow-wrap: anywhere; word-break: break-all; }
+.liquidity-theme .register-ok { color: var(--lq-cyan); font-style: normal; }
+.liquidity-theme .register-bad { color: var(--lq-red); font-style: normal; }
+.liquidity-theme .register-confirm { display: flex; gap: 10px; align-items: flex-start; margin: 10px 0; }
+.liquidity-theme .register-confirm input { width: auto; margin-top: 3px; flex: 0 0 auto; }
