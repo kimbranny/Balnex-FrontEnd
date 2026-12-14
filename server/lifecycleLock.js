@@ -104,6 +104,21 @@ export function storeFromEnv(env = process.env, fetchImpl = globalThis.fetch) {
   return url && token ? createUpstashStore({ url, token, fetchImpl }) : null;
 }
 
+// Diagnostic line for a failed dynamic import: the error's name, code and a short message, for the server log ONLY (never sent to the
+// browser). It reads nothing but the error: no environment variables, request data or credentials. As a precaution against a message
+// that echoes one, URLs of any scheme (https, rediss, wss ...; local file: paths are kept, they name the missing module) and long
+// token-like strings are masked BEFORE the text is shortened, and the result is a single line.
+export function describeLoadError(err, maxMessage = 300) {
+  const clip = (value, max) => {
+    try {
+      return String(value ?? "").replace(/\b(?!file:)[A-Za-z][A-Za-z0-9+.-]*:\/\/\S+/g, "[url]").replace(/[A-Za-z0-9_-]{32,}/g, "[redacted]").replace(/\s+/g, " ").trim().slice(0, max);
+    } catch {
+      return "unprintable";
+    }
+  };
+  return `name=${clip(err?.name || "Error", 60)} code=${clip(err?.code || "none", 60)} message=${clip(err?.message ?? err, maxMessage)}`;
+}
+
 // ---------- Devnet reads (the machine only advances on what these report) ----------
 export function createChain({ rpcUrl = "https://api.devnet.solana.com", fetchImpl = globalThis.fetch, cpmm = CPMM_DEVNET, retries = 1, retryDelayMs = 400, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   // Devnet read failures are tagged (`rpc: true`) so "the network failed" is never confused with "the pool is invalid". Temporary
@@ -163,7 +178,7 @@ export function createChain({ rpcUrl = "https://api.devnet.solana.com", fetchImp
       try {
         ({ defaultDerive } = await import("../src/lib/lifecycleAudit.js")); // loaded on demand: needs @solana/web3.js
       } catch (err) {
-        console.error("lifecycle-lock: address derivation failed to load", err?.name || "Error");
+        console.error("lifecycle-lock: address derivation failed to load", describeLoadError(err), `node=${process.version}`);
         return { ok: false, reason: "unreadable", detail: "address derivation unavailable", kind: "internal" };
       }
       return evaluatePool({ poolId, programId: cpmm, reads, derive: defaultDerive });
