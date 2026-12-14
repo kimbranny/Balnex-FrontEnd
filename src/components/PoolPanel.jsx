@@ -3,7 +3,7 @@ import { canForgetRecord, isRecoveryRecord } from "../lib/poolRecovery";
 import { explorerAddress, explorerTx, fromRawUnits, shorten } from "../lib/utils";
 import { useToast } from "./Toast";
 import { PoolActivity, PoolReserves, PoolStats, TokenStats } from "./Analytics";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import VerifyOnChain from "./VerifyOnChain";
 
 const fmt = (n, max = 6) => Number(n).toLocaleString(undefined, { maximumFractionDigits: max });
@@ -55,6 +55,11 @@ function CopyIcon({ label, value }) {
 export default function PoolPanel({ record, verified, onAdd, onRemove, onForget, onRecheck }) {
   const label = record.symbol ? `$${record.symbol}` : shorten(record.mint, 4, 4);
   const [confirming, setConfirming] = useState(false);
+  const confirmRef = useRef(null);
+  // On a phone the confirmation opens below the fold: bring it into view so the tap visibly does something.
+  useEffect(() => {
+    if (confirming) confirmRef.current?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  }, [confirming]);
 
   if (verified?.status === "emptied" || (verified?.status === "verified" && record.removedAt && verified.lpRaw === 0n)) {
     return (
@@ -173,7 +178,7 @@ export default function PoolPanel({ record, verified, onAdd, onRemove, onForget,
       </div>
 
       {confirming && (
-        <div className="confirm-remove" role="alertdialog" aria-labelledby={`confirm-${record.poolId}`}>
+        <div className="confirm-remove" ref={confirmRef} role="alertdialog" aria-labelledby={`confirm-${record.poolId}`}>
           <strong id={`confirm-${record.poolId}`}>Remove liquidity from SOL–{record.symbol || shorten(record.mint, 4, 4)}?</strong>
           <p className="helper">
             Nothing is sent yet. Next you choose how much to withdraw and review the full transaction before your wallet opens. Liquidity only counts as removed once it is verified on-chain.

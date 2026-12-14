@@ -31,7 +31,7 @@ export default function LockAuthNotice() {
   // (or is waiting for a transaction to finish) must not flash a notice.
   const stale = needSignature.some((w) => w.lastReason || Date.now() - w.createdAt > 8000);
   const showSignature = needSignature.length > 0 && !view.txActive && Boolean(view.blocked || (stale && !view.working));
-  if (!showSignature && finalizing.length === 0 && remains.length === 0 && view.issues.length === 0 && view.storageOk !== false) return null;
+  if (!showSignature && finalizing.length === 0 && remains.length === 0 && view.issues.length === 0 && !(view.notes?.length > 0) && view.storageOk !== false) return null;
   return (
     <>
       {finalizing.length > 0 ? (
@@ -75,6 +75,19 @@ export default function LockAuthNotice() {
           <div>
             <strong>This browser isn't saving launch-lock updates</strong>
             <p>BALNEX is keeping them in memory only. Keep this tab open until they are recorded; a refresh would lose the ones still waiting.</p>
+          </div>
+        </div>
+      ) : null}
+      {view.notes?.length > 0 ? (
+        <div className="notice" role="status">
+          <div>
+            <strong>No launch lock update was needed</strong>
+            {view.notes.map((n, i) => (
+              <p key={i}>{n.message}</p>
+            ))}
+            <button type="button" className="text-button" onClick={dismissLockIssues}>
+              Dismiss
+            </button>
           </div>
         </div>
       ) : null}

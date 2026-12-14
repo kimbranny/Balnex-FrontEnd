@@ -236,9 +236,19 @@ const PENDING_SERVER_STATES = ["POOL_PENDING", "ADD_LIQUIDITY_PENDING", "REMOVAL
 // Tunables (tests shorten them).
 export const lockAuthConfig = { finalizeRetryMs: 15000, finalizeMaxTries: 60, idleDelayMs: 2000, leaseTtlMs: 120000, leaseConfirmMs: 30 };
 const tabId = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-const state = { running: false, declined: false, blocked: null, issues: [], waiters: new Map(), memQueue: [], forceMem: false, storageOk: true, retryTimer: null, idleTimer: null, lastOpts: undefined };
+const state = { running: false, declined: false, blocked: null, issues: [], notes: [], waiters: new Map(), memQueue: [], forceMem: false, storageOk: true, retryTimer: null, idleTimer: null, lastOpts: undefined };
 const listeners = new Set();
-let view = { waiting: [], blocked: null, issues: [], working: false, storageOk: true, txActive: false };
+let view = { waiting: [], blocked: null, issues: [], notes: [], working: false, storageOk: true, txActive: false };
+
+// Pool reports need a launch that the shared lock already holds for this wallet and mint (token created or later).
+const NEEDS_LAUNCH = ["poolPending", "poolRunning"];
+const NO_LAUNCH_NOTE = "No launch lock update was sent: the shared lock has no active launch for this token and wallet, so there is nothing to update and the lock was left as it was. If this pool was created earlier, use Register Existing Pool to have it verified and recorded.";
+export const launchMatches = (v, wallet, mint) => Boolean(v && v.locked && v.wallet === wallet && v.mint && v.mint === mint && !["UNLOCKED", "RESOLVED", "TOKEN_RESERVED"].includes(v.state));
+let gateChain = Promise.resolve();
+const addNote = (action, message) => {
+  state.notes = [...state.notes.filter((n) => n.message !== message).slice(-2), { action, message }];
+  emit();
+};
 
 const cleanItem = (i) => i && isSignedAction(i.action) && i.wallet && i.fields && typeof i.id === "string";
 // Storage first (so other tabs and reloads see the queue); if the browser refuses it, an in-memory copy keeps every update.
@@ -284,6 +294,7 @@ function emit() {
     waiting: loadQueue().map(({ id, action, wallet, createdAt, lastReason, waitUntil, holdForUser }) => ({ id, action, wallet, createdAt, lastReason, finalizing: Boolean(waitUntil && lastReason === "awaiting_finalization"), remains: Boolean(holdForUser), waitUntil: waitUntil || 0, due: !waitUntil || waitUntil <= now })),
     blocked: state.blocked,
     issues: [...state.issues],
+    notes: [...state.notes],
     working: state.running,
     storageOk: state.storageOk,
     txActive: isTxActive(),
@@ -303,6 +314,7 @@ export function subscribeLockAuth(fn) {
 }
 export function dismissLockIssues() {
   state.issues = [];
+  state.notes = [];
   emit();
 }
 
@@ -458,6 +470,13 @@ async function pump(opts, { gesture = false } = {}) {
       // The server understood and refused (illegal transition, another wallet's launch, ...). Retrying can't help: drop it and tell
       // the person once. The lock was not changed, which is the safe direction. (Local recovery records are never touched here.)
       mutate((list) => list.filter((i) => i.id !== item.id));
+      if (res.reason === "no_active_launch" && NEEDS_LAUNCH.includes(item.action)) {
+        // Not an error in the person's pool: the shared lock simply has no launch for it. Say so once, plainly; the lock is unchanged.
+        addNote(item.action, NO_LAUNCH_NOTE);
+        settleWaiters(res, [item.id]);
+        emit();
+        continue;
+      }
       state.issues = [...state.issues.slice(-4), { action: item.action, reason: res.reason, message: res.reason === "missing_expiry" ? lockMessage(res) : `The launch lock didn't accept the "${item.action}" update (${res.reason}). The lock was left as it was.` }];
       settleWaiters(res, [item.id]);
       emit();
@@ -542,6 +561,26 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 // Queues one lifecycle report. Resolves with the outcome (never rejects, never throws). `reconcile` is not signed: it carries no
 // caller evidence and only applies what the chain proves about records that were already authorised.
 export function reportLock(action, fields = {}, opts) {
+  if (!NEEDS_LAUNCH.includes(action) || !lockEnforced() || !fields.wallet) return enqueueReport(action, fields, opts);
+  // Pool reports only mean something for a launch the shared lock already holds for THIS wallet and mint. Check first (unsigned, read-only),
+  // so no wallet prompt opens for an update the server could only refuse. Run one at a time so reports keep their order.
+  const run = gateChain.then(async () => {
+    const queuedLaunch = loadQueue().some((i) => i.wallet === fields.wallet && i.fields?.mint === fields.mint && i.action === "tokenCreated");
+    if (!queuedLaunch) {
+      const status = await fetchLockStatus({ fetchImpl: opts?.fetchImpl });
+      if (status.ok && !launchMatches(status.view, fields.wallet, fields.mint)) {
+        addNote(action, NO_LAUNCH_NOTE);
+        return { ok: false, reason: "no_matching_launch", skipped: true };
+      }
+      // If the status can't be read, fall through: the server stays the judge and refuses anything illegal.
+    }
+    return enqueueReport(action, fields, opts);
+  });
+  gateChain = run.catch(() => {});
+  return run.catch(() => ({ ok: false, reason: "unavailable", queued: true }));
+}
+
+function enqueueReport(action, fields = {}, opts) {
   try {
     if (!lockEnforced()) return Promise.resolve({ ok: true, enforced: false });
     if (!isSignedAction(action)) return lockRequest({ action, ...fields }, opts).catch(() => ({ ok: false, reason: "unavailable" }));
@@ -603,6 +642,7 @@ export function resetLockAuthForTests({ keepStorage = false, opts } = {}) {
   state.declined = false;
   state.blocked = null;
   state.issues = [];
+  state.notes = [];
   state.waiters.clear();
   state.memQueue = [];
   state.forceMem = false;
@@ -617,7 +657,7 @@ export function resetLockAuthForTests({ keepStorage = false, opts } = {}) {
       // Nothing shared.
     }
   }
-  view = { waiting: [], blocked: null, issues: [], working: false, storageOk: true, txActive: false };
+  view = { waiting: [], blocked: null, issues: [], notes: [], working: false, storageOk: true, txActive: false };
 }
 
 // ---- "Register Existing Pool": read-only inspection, then (only after explicit confirmation) a signed adoption ----
@@ -631,9 +671,12 @@ const inspectMessage = (res) => {
       return "No pool was found at that address on Devnet.";
     case "rate_limited":
       return lockMessage(res);
-    case "unavailable":
     case "unreadable":
+      if (res?.kind === "rpc") return "Devnet didn't answer just now (the network may be busy or rate-limited). This isn't a verdict on the pool. Nothing was registered. Try again in a moment.";
+      if (res?.kind === "internal") return "BALNEX's pool check hit an internal error. This isn't a verdict on the pool. Nothing was registered. Try again later.";
       return "The pool couldn't be read right now. Nothing was registered. Try again in a moment.";
+    case "unavailable":
+      return "BALNEX couldn't reach its pool check just now. This isn't a verdict on the pool. Nothing was registered. Try again in a moment.";
     default:
       return `That address isn't a pool BALNEX can verify (${res?.reason || "unreadable"}). Nothing was registered.`;
   }
@@ -645,8 +688,16 @@ export async function inspectPoolReadOnly(poolRaw, opts) {
   const poolId = String(poolRaw || "").trim();
   if (!lockEnforced()) return { ok: false, reason: "not_enforced", message: "Only Devnet pools can be registered." };
   if (!isPoolAddress(poolId)) return { ok: false, reason: "bad_address", message: "That doesn't look like a pool address." };
-  const res = await lockRequest({ action: "inspectPool", poolId }, opts);
-  if (!res || res.ok !== true || !res.evidence) return { ok: false, reason: res?.reason || "unavailable", message: inspectMessage(res) };
+  let res = await lockRequest({ action: "inspectPool", poolId }, opts);
+  if (res?.reason === "unavailable") {
+    // BALNEX's own endpoint didn't answer (read-only, safe to repeat once).
+    await new Promise((r) => setTimeout(r, opts?.retryDelayMs ?? 600));
+    res = await lockRequest({ action: "inspectPool", poolId }, opts);
+  }
+  if (!res || res.ok !== true || !res.evidence) {
+    const temporary = res?.reason === "unavailable" || res?.reason === "unreadable" || res?.reason === "rate_limited" || !res;
+    return { ok: false, reason: res?.reason || "unavailable", ...(res?.kind ? { kind: res.kind } : {}), retryable: temporary, message: inspectMessage(res) };
+  }
   const e = res.evidence;
   return {
     ok: true,

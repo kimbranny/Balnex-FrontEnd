@@ -40,7 +40,7 @@ export function decodePoolState(data) {
 
 export const LOCKED_LP = 100n;
 
-const fail = (reason, detail = "") => ({ ok: false, reason, detail });
+const fail = (reason, detail = "", extra = {}) => ({ ok: false, reason, detail, ...extra });
 
 // reads = {
 //   account(address)      -> { owner: string, data: Uint8Array } | null
@@ -50,7 +50,7 @@ const fail = (reason, detail = "") => ({ ok: false, reason, detail });
 // Any read that throws makes the whole result { ok:false, reason:"unreadable" }, never a pass.
 export async function evaluatePool({ poolId, programId, reads, derive }) {
   try {
-    if (typeof derive !== "function") return fail("unreadable", "No address derivation was provided.");
+    if (typeof derive !== "function") return fail("unreadable", "No address derivation was provided.", { kind: "internal" });
     const account = await reads.account(poolId);
     if (!account) return fail("not_found", "No account exists at the pool address.");
     if (account.owner !== programId) return fail("not_cpmm", "The account isn't owned by the Raydium CPMM program.");
@@ -108,7 +108,8 @@ export async function evaluatePool({ poolId, programId, reads, derive }) {
       drained: BigInt(mintSupply) === 0n,
     };
   } catch (err) {
-    return fail("unreadable", String(err?.message || err).slice(0, 160));
+    // "rpc" = the Devnet read failed (retry later); "internal" = BALNEX's own check failed. Either way: not verified, never a pass.
+    return fail("unreadable", String(err?.message || err).slice(0, 160), { kind: err?.rpc ? "rpc" : "internal" });
   }
 }
 
@@ -116,4 +117,4 @@ export async function evaluatePool({ poolId, programId, reads, derive }) {
 export const evidenceOf = (f) =>
   f?.ok
     ? { poolId: f.poolId, mint: f.mint, lpMint: f.lpMint, creator: f.creator, solReserve: String(f.solReserve), tokenReserve: String(f.tokenReserve), lpMintSupply: String(f.mintSupply), poolLpSupply: String(f.stateLpSupply), lockedLp: String(f.lockedLp) }
-    : { ok: false, reason: f?.reason || "unreadable", detail: f?.detail || "" };
+    : { ok: false, reason: f?.reason || "unreadable", detail: f?.detail || "", ...(f?.kind ? { kind: f.kind } : {}) };

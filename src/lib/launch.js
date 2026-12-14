@@ -121,7 +121,10 @@ function update(wallet, mint, patch, onlyFrom = ["launch_pending"]) {
 export function markLiquidityCreated(wallet, mint, details = {}) {
   const changed = update(wallet, mint, { status: "liquidity_created", poolType: "Raydium CPMM", ...details, liquidityCreatedAt: Date.now() });
   // Global lock (after the local record is saved): the server re-verifies the pool on-chain; this report cannot advance it by itself.
-  reportLock("poolRunning", { wallet, mint, poolId: details.poolId, lpMint: details.lpMint });
+  // Only for a launch BALNEX actually has a record of: an existing pool with no launch is registered through Register Existing Pool.
+  if (changed || read().some((r) => r.wallet === wallet && r.mint === mint)) {
+    reportLock("poolRunning", { wallet, mint, poolId: details.poolId, lpMint: details.lpMint });
+  }
   return changed;
 }
 

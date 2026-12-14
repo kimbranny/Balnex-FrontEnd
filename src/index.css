@@ -2609,6 +2609,13 @@ button, .primary, .secondary-button { max-width: 100%; }
   flex: 0 0 auto;
   transition: filter 0.18s ease, transform 0.1s ease;
 }
+/* Phones: the button sits next to the other actions instead of hard against the right screen edge, where floating overlays
+   (e.g. the Vercel preview toolbar) catch taps. Removal stays fully available; the hit area is a full 44px. */
+.liquidity-theme .remove-circle { position: relative; z-index: 1; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+@media (max-width: 640px) {
+  .liquidity-theme .remove-circle { margin-left: 0; width: 44px; height: 44px; }
+  .liquidity-theme .pool-actions { padding-right: 56px; }
+}
 .liquidity-theme .remove-circle:hover:not(:disabled) { filter: brightness(1.12); }
 .liquidity-theme .remove-circle:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .liquidity-theme .remove-circle:disabled { opacity: 0.4; cursor: not-allowed; }

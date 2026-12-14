@@ -105,13 +105,36 @@ export function storeFromEnv(env = process.env, fetchImpl = globalThis.fetch) {
 }
 
 // ---------- Devnet reads (the machine only advances on what these report) ----------
-export function createChain({ rpcUrl = "https://api.devnet.solana.com", fetchImpl = globalThis.fetch, cpmm = CPMM_DEVNET } = {}) {
-  const rpc = async (method, params) => {
-    const response = await fetchImpl(rpcUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
-    if (!response.ok) throw new Error(`rpc ${response.status}`);
-    const body = await response.json();
-    if (body.error) throw new Error(`rpc error ${body.error.code}`);
+export function createChain({ rpcUrl = "https://api.devnet.solana.com", fetchImpl = globalThis.fetch, cpmm = CPMM_DEVNET, retries = 1, retryDelayMs = 400, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  // Devnet read failures are tagged (`rpc: true`) so "the network failed" is never confused with "the pool is invalid". Temporary
+  // failures (network error, HTTP 429/5xx, rate-limit error codes) are retried a bounded number of times; nothing else is.
+  const rpcError = (message, retryable) => Object.assign(new Error(message), { rpc: true, retryable });
+  const rpcOnce = async (method, params) => {
+    let response;
+    try {
+      response = await fetchImpl(rpcUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+    } catch {
+      throw rpcError("rpc network error", true);
+    }
+    if (!response.ok) throw rpcError(`rpc ${response.status}`, response.status === 429 || response.status >= 500);
+    let body;
+    try {
+      body = await response.json();
+    } catch {
+      throw rpcError("rpc bad answer", true);
+    }
+    if (body.error) throw rpcError(`rpc error ${body.error.code}`, [-32005, -32004, -32009, -32014, -32016].includes(Number(body.error.code)));
     return body.result;
+  };
+  const rpc = async (method, params) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await rpcOnce(method, params);
+      } catch (err) {
+        if (!err?.retryable || attempt >= retries) throw err;
+        await sleep(retryDelayMs * (attempt + 1));
+      }
+    }
   };
   return {
     async mintExists(mint) {
@@ -136,7 +159,13 @@ export function createChain({ rpcUrl = "https://api.devnet.solana.com", fetchImp
           return v?.data?.parsed?.type === "mint" ? BigInt(v.data.parsed.info.supply) : null;
         },
       };
-      const { defaultDerive } = await import("../src/lib/lifecycleAudit.js"); // loaded on demand: needs @solana/web3.js
+      let defaultDerive;
+      try {
+        ({ defaultDerive } = await import("../src/lib/lifecycleAudit.js")); // loaded on demand: needs @solana/web3.js
+      } catch (err) {
+        console.error("lifecycle-lock: address derivation failed to load", err?.name || "Error");
+        return { ok: false, reason: "unreadable", detail: "address derivation unavailable", kind: "internal" };
+      }
       return evaluatePool({ poolId, programId: cpmm, reads, derive: defaultDerive });
     },
     // state: "finalized" | "confirmed" | "failed" | "notfound" (a merely "processed" transaction counts as not found yet).
@@ -358,7 +387,7 @@ export async function inspectPool({ store, chain, req, now = Date.now }) {
     }
   }
   const f = await chain.pool(req.poolId);
-  const answer = { ok: Boolean(f?.ok), reason: f?.ok ? undefined : f?.reason, detail: f?.ok ? undefined : f?.detail, evidence: evidenceOf(f), hasLiquidity: f?.ok ? f.hasLiquidity : undefined, drained: f?.ok ? f.drained : undefined };
+  const answer = { ok: Boolean(f?.ok), reason: f?.ok ? undefined : f?.reason, detail: f?.ok ? undefined : f?.detail, ...(f?.ok ? {} : { kind: f?.kind }), evidence: evidenceOf(f), hasLiquidity: f?.ok ? f.hasLiquidity : undefined, drained: f?.ok ? f.drained : undefined };
   if (f?.reason !== "unreadable") await store.put(key, JSON.stringify({ at: now(), answer }), INSPECT_CACHE_SEC); // never cache "couldn't read"
   return { ...answer, cached: false };
 }

@@ -951,6 +951,23 @@ export default function Liquidity({ walletTokens, initialMint, onNavigate }) {
               onBack={() => setManaging("")}
               onChanged={(signature) => handleWithdrawn(managingRecord, signature)}
             />
+          ) : managingRecord ? (
+            <div className="guided-step" role="status" data-testid="remove-not-ready">
+              <strong>{managingVerified ? "This pool can't be opened for removal right now" : "Checking the pool on-chain…"}</strong>
+              <p className="helper">
+                {managingVerified
+                  ? `Removal only opens for a pool that verifies on-chain (status: ${managingVerified.status || "unknown"}). Nothing was sent. Recheck, or go back.`
+                  : "Removal opens as soon as the pool has been verified on-chain. Nothing was sent."}
+              </p>
+              <div className="button-row">
+                <button type="button" className="secondary-button compact" onClick={() => setManaging("")}>
+                  Back
+                </button>
+                <button type="button" className="secondary-button compact" onClick={() => refreshPool(managingRecord)}>
+                  Recheck
+                </button>
+              </div>
+            </div>
           ) : (
             <>
               <div className="pools-head">
