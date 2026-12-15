@@ -15,6 +15,7 @@
 // means "not submitted" (undecidable outcomes keep or enter a locked state); nothing here releases the lock on a refresh,
 // wallet change or timeout, except an EMPTY reservation (no token was ever created) which expires.
 import { evidenceOf } from "./poolEvidence.js";
+import { judgeDrainedPool } from "./drainedPool.js";
 
 export const STATES = ["UNLOCKED", "TOKEN_RESERVED", "TOKEN_CREATED", "POOL_PENDING", "POOL_RUNNING", "ADD_LIQUIDITY_PENDING", "REMOVAL_PENDING", "RECOVERY_REQUIRED", "RESOLVED"];
 export const RESERVE_MS = 10 * 60 * 1000;
@@ -121,6 +122,26 @@ async function expiryProblem(req, chain) {
   return null;
 }
 
+// A pool that exists, is this token's, and holds NO liquidity. A zero LP supply is NOT proof that liquidity was withdrawn (LP can be
+// burned without withdrawing the assets), so this re-reads everything at FINALIZED commitment and demands the full evidence in
+// src/lib/drainedPool.js. Returns null when the chain has no history reader (old behaviour: stay locked), otherwise
+// { ok:true, evidence, signatures, note, pool } or { ok:false, why, detail }. It reads only; it never signs or sends anything.
+async function verifyDrained(record, pending, chain, now) {
+  if (typeof chain.poolHistory !== "function") return null;
+  const unreadable = (err) => ({ ok: false, why: "evidence_unreadable", detail: String(err?.message || err).slice(0, 160) });
+  const fin = await safely(() => chain.pool(pending.poolId, "finalized"));
+  if (fin.error) return unreadable(fin.error);
+  const f = fin.value;
+  if (!f?.ok) return f?.reason === "unreadable" ? { ok: false, why: "evidence_unreadable", detail: f.detail || "" } : { ok: false, why: `pool_${f?.reason || "unverified"}`, detail: f?.detail || "" };
+  if (!f.drained) return { ok: false, why: "not_drained_at_finalized", detail: `finalized LP supply is ${f.mintSupply}` };
+  const lp = await safely(() => chain.lpBalanceRaw(record.wallet, f.lpMint, "finalized"));
+  if (lp.error) return unreadable(lp.error);
+  const history = await safely(() => chain.poolHistory(f, { creationSignature: pending.signature }));
+  if (history.error) return unreadable(history.error);
+  const verdict = judgeDrainedPool({ record, pending, pool: f, lpBalance: lp.value, history: history.value, now });
+  return { ...verdict, pool: f };
+}
+
 // Resolves a PENDING / RECOVERY_REQUIRED record against the chain. Returns { record, result }.
 async function settle(record, chain, now, action) {
   const kind = record.state === "RECOVERY_REQUIRED" ? KIND_OF[record.recoveringFrom] : KIND_OF[record.state];
@@ -131,9 +152,9 @@ async function settle(record, chain, now, action) {
     if (record.state === "RECOVERY_REQUIRED") return { record, result: refuse(reason, { state: record.state, ...extra }) };
     return { record, result: refuse(reason, { state: record.state, ...extra }) };
   };
-  const toRecovery = (reason) => {
-    const next = record.state === "RECOVERY_REQUIRED" ? record : move(record, "RECOVERY_REQUIRED", action, now, { recoveringFrom: from }, reason);
-    return { record: next, result: refuse(reason, { state: next.state }) };
+  const toRecovery = (reason, extra = {}) => {
+    const next = record.state === "RECOVERY_REQUIRED" ? record : move(record, "RECOVERY_REQUIRED", action, now, { recoveringFrom: from }, extra.why ? `${reason}: ${extra.why}` : reason);
+    return { record: next, result: refuse(reason, { state: next.state, ...extra }) };
   };
 
   if (kind === "pool") {
@@ -146,7 +167,13 @@ async function settle(record, chain, now, action) {
       if (f.hasLiquidity) {
         return { record: move(record, "POOL_RUNNING", action, now, { poolId: pending.poolId, lpMint: f.lpMint, pending: null, recoveringFrom: null, evidence: evidenceOf(f), signatures: { ...record.signatures, pool: pending.signature || null } }, "pool verified on-chain"), result: { ok: true, state: "POOL_RUNNING" } };
       }
-      return toRecovery("pool_has_no_liquidity");
+      // Drained: the pool is NEVER moved to POOL_RUNNING. It resolves only with complete, independently verified withdrawal evidence;
+      // anything missing, ambiguous, unreadable or inconsistent keeps the lock in RECOVERY_REQUIRED.
+      const drained = await verifyDrained(record, pending, chain, now);
+      if (!drained) return toRecovery("pool_has_no_liquidity");
+      if (!drained.ok) return toRecovery("pool_has_no_liquidity", { why: drained.why, detail: drained.detail });
+      const evidence = { ...evidenceOf(drained.pool), verification: drained.evidence };
+      return { record: move(record, "RESOLVED", action, now, { poolId: pending.poolId, lpMint: drained.pool.lpMint, pending: null, recoveringFrom: null, evidence, signatures: { ...record.signatures, ...drained.signatures }, resolvedAt: now, resolution: "drained_pool_verified" }, drained.note), result: { ok: true, state: "RESOLVED", resolution: "drained_pool_verified", signatures: drained.signatures } };
     }
     if (f?.reason === "unreadable") return stay("chain_unavailable", { detail: f.detail });
     if (f && !["not_found"].includes(f.reason)) return toRecovery(`pool_${f.reason}`); // something is there but it isn't a valid pool for this token

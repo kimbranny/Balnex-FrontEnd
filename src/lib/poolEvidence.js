@@ -35,7 +35,10 @@ const u64At = (data, off) => {
 export function decodePoolState(data) {
   if (!data || data.length < 341) return null;
   const key = (i) => encodeBase58(data.slice(8 + 32 * i, 40 + 32 * i));
-  return { config: key(0), creator: key(1), vaultA: key(2), vaultB: key(3), lpMint: key(4), mintA: key(5), mintB: key(6), observation: key(9), lpDecimals: data[330], lpSupplyRaw: u64At(data, 333) };
+  // Fees still held in the vaults (not LP-owned): protocol 341/349, fund 357/365, creator 397/405 (token_0 then token_1, per the
+  // documented PoolState field order). null when the account is too short to hold them, so a caller can't assume zero.
+  const fees = data.length >= 413 ? { a: u64At(data, 341) + u64At(data, 357) + u64At(data, 397), b: u64At(data, 349) + u64At(data, 365) + u64At(data, 405) } : null;
+  return { config: key(0), creator: key(1), vaultA: key(2), vaultB: key(3), lpMint: key(4), mintA: key(5), mintB: key(6), observation: key(9), lpDecimals: data[330], lpSupplyRaw: u64At(data, 333), accruedFees: fees };
 }
 
 export const LOCKED_LP = 100n;
@@ -95,6 +98,9 @@ export async function evaluatePool({ poolId, programId, reads, derive }) {
       lpMint: state.lpMint,
       creator: state.creator,
       config: state.config,
+      authority,
+      observation: state.observation,
+      accruedFees: state.accruedFees,
       vaultA: state.vaultA,
       vaultB: state.vaultB,
       mintA: state.mintA,

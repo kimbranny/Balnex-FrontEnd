@@ -119,6 +119,11 @@ export function describeLoadError(err, maxMessage = 300) {
   return `name=${clip(err?.name || "Error", 60)} code=${clip(err?.code || "none", 60)} message=${clip(err?.message ?? err, maxMessage)}`;
 }
 
+// Bounds for the drained-pool history read (a Vercel function has seconds, not minutes): a longer history is refused, not guessed.
+export const HISTORY_SIGNATURE_LIMIT = 50;
+export const HISTORY_FETCH_LIMIT = 30;
+const HISTORY_FETCH_PARALLEL = 5;
+
 // ---------- Devnet reads (the machine only advances on what these report) ----------
 export function createChain({ rpcUrl = "https://api.devnet.solana.com", fetchImpl = globalThis.fetch, cpmm = CPMM_DEVNET, retries = 1, retryDelayMs = 400, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   // Devnet read failures are tagged (`rpc: true`) so "the network failed" is never confused with "the pool is invalid". Temporary
@@ -197,6 +202,32 @@ export function createChain({ rpcUrl = "https://api.devnet.solana.com", fetchImp
         touchesPool = keys.some((k) => (typeof k === "string" ? k : k?.pubkey) === poolId);
       }
       return { state: st.confirmationStatus, touchesPool };
+    },
+    // RAW finalized history of one pool's LP mint, for src/lib/drainedPool.js (which judges it; nothing is decided here). Read-only.
+    // complete:false (with why) when the history can't be proven whole: too long for one request, or a transaction can't be fetched.
+    // A transport failure throws an rpc-tagged error, which the caller treats as "unreadable", never as a verdict.
+    async poolHistory(pool, { creationSignature } = {}) {
+      const result = { complete: false, programId: cpmm, txs: [], failedCount: 0, creationTx: null };
+      if (!pool?.lpMint || !creationSignature) return { ...result, why: "history_incomplete", detail: "missing LP mint or creation signature" };
+      const list = await rpc("getSignaturesForAddress", [pool.lpMint, { commitment: "finalized", limit: HISTORY_SIGNATURE_LIMIT }]);
+      if (!Array.isArray(list)) throw rpcError("rpc bad answer", false);
+      // Fewer entries than the limit means the end of the history was reached; a full page might not be everything.
+      if (list.length >= HISTORY_SIGNATURE_LIMIT) return { ...result, why: "history_too_long", detail: `${list.length}+ transactions touch the LP mint` };
+      const landed = list.filter((e) => !e?.err);
+      result.failedCount = list.length - landed.length;
+      if (landed.some((e) => typeof e?.signature !== "string")) throw rpcError("rpc bad answer", false);
+      if (landed.length > HISTORY_FETCH_LIMIT) return { ...result, why: "history_too_long", detail: `${landed.length} successful transactions touch the LP mint` };
+      const getTx = (signature) => rpc("getTransaction", [signature, { encoding: "json", commitment: "finalized", maxSupportedTransactionVersion: 0 }]);
+      for (let i = 0; i < landed.length; i += HISTORY_FETCH_PARALLEL) {
+        const chunk = landed.slice(i, i + HISTORY_FETCH_PARALLEL);
+        const got = await Promise.all(chunk.map((e) => getTx(e.signature)));
+        for (let j = 0; j < chunk.length; j += 1) {
+          if (!got[j]) return { ...result, txs: [], why: "history_incomplete", detail: `transaction ${chunk[j].signature.slice(0, 8)}... isn't available at finalized commitment` };
+          result.txs.push({ signature: chunk[j].signature, tx: got[j] });
+        }
+      }
+      result.creationTx = await getTx(creationSignature); // fetched on its own; the history above is never trusted to supply it
+      return { ...result, complete: true };
     },
     async blockHeight(commitment = "confirmed") {
       return Number(await rpc("getBlockHeight", [{ commitment }]));
